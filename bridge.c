@@ -1068,6 +1068,32 @@ int decoder_open_device(Decoder *d, const char *format, const char *url, const c
     return decoder_open_device_err(d, format, url, options, NULL);
 }
 
+// reopen_audio replaces the audio decoder with a fresh one of the same codec,
+// for a seek to the start: a flushed decoder is not a fresh one (#109).
+//   - Opus played its pre-skip. A fresh Opus decoder skips it as it opens,
+//     and the demuxer tells it to only on the first read, so after a flush
+//     the stream was 312 samples longer and started that much early.
+//   - HE-AAC's first frames differed (correlation 0.30 over 10 ms), its SBR
+//     state carried over; and every AAC stream by a little, sample.mp4 by up
+//     to 17.
+// Only FFmpeg's own decoders are reopened; the phones' (platform_audio) are
+// flushed as before, as they are not tested here. On failure the old decoder
+// is kept, and flushed.
+static int reopen_audio(Decoder *d) {
+    if (!d->a_ctx || platform_audio(d->a_ctx)) return -1;
+    const AVCodec *codec = d->a_ctx->codec;
+    AVCodecContext *c = avcodec_alloc_context3(codec);
+    if (!c) return -1;
+    if (avcodec_parameters_to_context(c, d->fmt_ctx->streams[d->a_stream_idx]->codecpar) < 0 ||
+        avcodec_open2(c, codec, NULL) < 0) {
+        avcodec_free_context(&c);
+        return -1;
+    }
+    avcodec_free_context(&d->a_ctx);
+    d->a_ctx = c;
+    return 0;
+}
+
 int decoder_seek(Decoder *d, double seconds) {
     if (decoder_interrupted(d)) return AVERROR_EXIT;
     if (seconds < 0) seconds = 0;
@@ -1080,12 +1106,24 @@ int decoder_seek(Decoder *d, double seconds) {
     // faded in (#108). A second before 0 is before any such packet. The mp3
     // and raw AAC demuxers refuse a time before 0; they seek to 0 as before,
     // which is their first packet.
-    if (seconds == 0) ret = av_seek_frame(d->fmt_ctx, -1, -AV_TIME_BASE, AVSEEK_FLAG_BACKWARD);
+    //
+    // It seeks by the audio stream where there is one. By the default
+    // stream, a WebM's video, the Matroska demuxer dropped the audio packet
+    // stamped before 0 (-7 ms in testdata) and the audio started at the next
+    // (#109). By the audio stream it keeps it. The video starts at the start
+    // either way.
+    int start = seconds == 0;
+    if (start) {
+        int idx = d->a_frame ? d->a_stream_idx : -1;
+        int64_t before = idx < 0 ? -AV_TIME_BASE
+            : av_rescale_q(-AV_TIME_BASE, AV_TIME_BASE_Q, d->fmt_ctx->streams[idx]->time_base);
+        ret = av_seek_frame(d->fmt_ctx, idx, before, AVSEEK_FLAG_BACKWARD);
+    }
     if (ret < 0) ret = av_seek_frame(d->fmt_ctx, -1, ts, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) return ret;
     if (decoder_interrupted(d)) return AVERROR_EXIT;
     if (d->v_ctx) avcodec_flush_buffers(d->v_ctx);
-    if (d->a_ctx) avcodec_flush_buffers(d->a_ctx);
+    if (d->a_ctx && !(start && reopen_audio(d) == 0)) avcodec_flush_buffers(d->a_ctx);
     // Packets kept for a MediaCodec fallback, or still to send after one, are
     // from before the seek.
     hw_seeked(d);
