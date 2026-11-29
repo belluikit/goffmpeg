@@ -28,6 +28,8 @@ type cgoDecoder struct {
 	// missing is decoder_missing's answer at open, video then audio: the
 	// codecs of streams this build could not decode.
 	missing [2]string
+	// video is VideoInfo.Stream, read at open (#107).
+	video bool
 
 	// mu orders Interrupt against Close, which frees the flag Interrupt sets.
 	// Nothing else takes it: Interrupt is the only method that may run
@@ -54,8 +56,15 @@ func openDecoder(url, options string) (IDecoder, error) {
 		C.decoder_close(&d.d)
 		return nil, openError(fmt.Sprintf("%q", url), int(res), int(averr), options, d.missing)
 	}
+	d.video = cHasVideo(&d.d)
 	return d, nil
 }
+
+// cHasVideo reports whether the open decoder has a video stream it decodes:
+// the bridge allocates the video frame only once the video decoder opened, and
+// decoder_next sends video packets only when it has one. No stream, cover art,
+// a missing decoder and an audio-only build all leave it NULL.
+func cHasVideo(d *C.Decoder) bool { return d.v_frame != nil }
 
 // cMissing reads decoder_missing for video and audio. It has to run before
 // decoder_close, which frees the format context the names come from.
@@ -89,6 +98,7 @@ func openDeviceDecoder(format, url, options string) (IDecoder, error) {
 		}
 		return nil, openDeviceError(format, url, int(res), int(averr))
 	}
+	d.video = cHasVideo(&d.d)
 	return d, nil
 }
 
@@ -180,6 +190,7 @@ func (d *cgoDecoder) VideoInfo() VideoInfo {
 	return VideoInfo{
 		Width:  int(d.d.width),
 		Height: int(d.d.height), Framerate: float64(d.d.framerate),
+		Stream:         d.video,
 		MissingDecoder: d.missing[0],
 	}
 }

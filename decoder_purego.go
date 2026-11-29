@@ -345,6 +345,9 @@ type puregoDecoder struct {
 	audio audioRequest
 	// missing is decoder_missing's answer at open, video then audio.
 	missing [2]string
+	// video is VideoInfo.Stream, read at open (#107): the bridge allocates
+	// the video frame only once a video decoder opened.
+	video bool
 
 	// mu orders Interrupt against Close, which frees the flag Interrupt sets.
 	mu     sync.Mutex
@@ -385,6 +388,7 @@ func openDecoder(url, options string) (IDecoder, error) {
 		decoder_close(&d.d)
 		return nil, openError(fmt.Sprintf("%q", url), res, int(averr), options, d.missing)
 	}
+	d.video = d.d.v_frame != 0
 	return d, nil
 }
 
@@ -429,6 +433,7 @@ func openDeviceDecoder(format, url, options string) (IDecoder, error) {
 		}
 		return nil, openDeviceError(format, url, res, int(averr))
 	}
+	d.video = d.d.v_frame != 0
 	return d, nil
 }
 
@@ -442,7 +447,7 @@ func (d *puregoDecoder) videoDecoder() string {
 }
 
 func (d *puregoDecoder) VideoInfo() VideoInfo {
-	return VideoInfo{Width: int(d.d.width), Height: int(d.d.height), Framerate: d.d.framerate, MissingDecoder: d.missing[0]}
+	return VideoInfo{Width: int(d.d.width), Height: int(d.d.height), Framerate: d.d.framerate, Stream: d.video, MissingDecoder: d.missing[0]}
 }
 
 func (d *puregoDecoder) AudioInfo() AudioInfo {

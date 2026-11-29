@@ -163,5 +163,6 @@ func openReaderDecoder(r io.Reader, options string) (IDecoder, error) {
 		unregisterReader(handle)
 		return nil, openError("reader", int(res), int(averr), options, d.missing)
 	}
+	d.video = cHasVideo(&d.d)
 	return d, nil
 }
