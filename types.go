@@ -45,7 +45,11 @@ type IDecoder interface {
 	Position() float64
 	// Duration returns the total media duration in seconds (0 if unknown).
 	Duration() float64
-	// Seek jumps to the given position in seconds.
+	// Seek jumps to the given position in seconds: to the packet at or before
+	// it. Seek(0), or a time before 0, goes back to the stream's first packet,
+	// even one stamped before 0 (an MP4's AAC priming), so what follows is
+	// what the open decoded (#108). Opus, WebM and HE-AAC still differ there
+	// (#109).
 	Seek(seconds float64) error
 	// SetAudioChannels rebuilds the resampler to emit n interleaved S16
 	// channels; n <= 0 restores the stream's native layout. Call before

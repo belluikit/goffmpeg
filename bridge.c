@@ -1072,7 +1072,16 @@ int decoder_seek(Decoder *d, double seconds) {
     if (decoder_interrupted(d)) return AVERROR_EXIT;
     if (seconds < 0) seconds = 0;
     int64_t ts = (int64_t)(seconds * AV_TIME_BASE);
-    int ret = av_seek_frame(d->fmt_ctx, -1, ts, AVSEEK_FLAG_BACKWARD);
+    int ret = -1;
+    // A seek to the start goes to the stream's first packet, which can be
+    // stamped before 0: the priming of AAC in an MP4 that FFmpeg wrote, which
+    // the edit list drops once decoded. Seeking to 0 landed on the packet
+    // after it, so the first frame was decoded with nothing to overlap and
+    // faded in (#108). A second before 0 is before any such packet. The mp3
+    // and raw AAC demuxers refuse a time before 0; they seek to 0 as before,
+    // which is their first packet.
+    if (seconds == 0) ret = av_seek_frame(d->fmt_ctx, -1, -AV_TIME_BASE, AVSEEK_FLAG_BACKWARD);
+    if (ret < 0) ret = av_seek_frame(d->fmt_ctx, -1, ts, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) return ret;
     if (decoder_interrupted(d)) return AVERROR_EXIT;
     if (d->v_ctx) avcodec_flush_buffers(d->v_ctx);
