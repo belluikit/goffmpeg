@@ -22,8 +22,8 @@ func TestNoVideoDecodesAudioOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dec.Close()
-	if info := dec.VideoInfo(); info.Width != 0 || info.Height != 0 {
-		t.Errorf("video = %dx%d, want none", info.Width, info.Height)
+	if info := dec.VideoInfo(); info.Width != 0 || info.Height != 0 || info.Stream {
+		t.Errorf("video = %+v, want none", info)
 	}
 	var video, audio int
 	for i := 0; i < 2000; i++ {
@@ -79,7 +79,7 @@ func TestAudioSetPlaysMP4Audio(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dec.Close()
-	if v := dec.VideoInfo(); v.MissingDecoder != "h264" || v.Width != 0 {
+	if v := dec.VideoInfo(); v.MissingDecoder != "h264" || v.Width != 0 || v.Stream {
 		t.Errorf("VideoInfo %+v, want no video and MissingDecoder h264", v)
 	}
 	if a := dec.AudioInfo(); a.SampleRate != 44100 || a.Channels != 1 {

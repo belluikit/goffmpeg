@@ -18,9 +18,20 @@ const (
 )
 
 type VideoInfo struct {
+	// Width and Height are the video's size. Either can be 0 at open while
+	// Stream is true: an input whose stream has no size yet (a capture device
+	// that reports 0x0 until it delivers) takes the first frame's size, and
+	// VideoInfo reports that once Next has returned the frame.
 	Width     int
 	Height    int
 	Framerate float64
+	// Stream is true when the input opened a video stream this build decodes,
+	// whatever its size (#107). Decide whether video will arrive from this,
+	// not from Width and Height. It is false with no video stream, for cover
+	// art (an attached picture is not a video stream), for a video stream
+	// MissingDecoder names, and in an audio-only build (goffmpeg_novideo). It
+	// is read at open and does not change, Close included.
+	Stream bool
 	// MissingDecoder is the codec of the input's video stream ("hevc") when
 	// this build has no decoder for it, and empty when the video decodes or
 	// there is none. The input opens with the streams it can decode (#41), so
