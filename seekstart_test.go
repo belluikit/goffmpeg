@@ -1,5 +1,3 @@
-//go:build cgo
-
 package goffmpeg
 
 import (
@@ -67,6 +65,8 @@ func decodeStart(t *testing.T, dec IDecoder) (out []int16, frames int) {
 //
 // The check is exact, over the whole of each clip, and the video frames are
 // counted too: seeking by the audio must not cost a video its first frames.
+// It runs on both backends: under purego it checks the published
+// libgoffmpeg, which has the fix from goffmpeg-libs v0.10.1.
 func TestSeekToTheStartDecodesWhatOpeningDoes(t *testing.T) {
 	for _, path := range []string{
 		"testdata/sample_51.m4a", // AAC in MP4, FFmpeg's: the case #108 is about
