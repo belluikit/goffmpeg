@@ -12,14 +12,24 @@ import (
 // samples, all channels.
 func decodeAllAudio(t *testing.T, dec IDecoder) []int16 {
 	t.Helper()
-	var out []int16
+	out, _ := decodeStart(t, dec)
+	return out
+}
+
+// decodeStart decodes dec from where it is to the end: its audio as 16-bit
+// samples, all channels, and how many video frames it had.
+func decodeStart(t *testing.T, dec IDecoder) (out []int16, frames int) {
+	t.Helper()
 	for {
 		mt, err := dec.Next()
 		if err != nil {
 			t.Fatalf("Next: %v", err)
 		}
 		if mt == MediaTypeNone {
-			return out
+			return out, frames
+		}
+		if mt == MediaTypeVideo {
+			frames++
 		}
 		if mt != MediaTypeAudio {
 			continue
@@ -45,10 +55,18 @@ func decodeAllAudio(t *testing.T, dec IDecoder) []int16 {
 // decode from the open at 0.000, and at 0.978 with the fix (the rest is the
 // AAC decoder's random noise fill).
 //
-// The clips here decode to the same samples either way, within 16 (0.05% of
-// full scale): a flushed AAC decoder is not quite a fresh one, and
-// sample.mp4's first frame differs by up to 8. The bug differed by thousands.
-// HE-AAC, Opus and WebM audio differ by more, for reasons of their own (#109).
+// And #109, three more ways a seek to the start came back different:
+//   - Opus played its pre-skip: a fresh decoder skips it, a flushed one did
+//     not, so after the seek the stream was 312 samples longer and started
+//     that much early.
+//   - WebM, seeking by its video, dropped the audio packet stamped before 0,
+//     so its audio was 648 samples shorter and off by 101.
+//   - HE-AAC's first 10 ms differed (correlation 0.30): a flushed decoder is
+//     not a fresh one. So, by less, was every AAC clip: sample.mp4 by up to 8
+//     at its start and 17 at its end.
+//
+// The check is exact, over the whole of each clip, and the video frames are
+// counted too: seeking by the audio must not cost a video its first frames.
 func TestSeekToTheStartDecodesWhatOpeningDoes(t *testing.T) {
 	for _, path := range []string{
 		"testdata/sample_51.m4a", // AAC in MP4, FFmpeg's: the case #108 is about
@@ -57,6 +75,11 @@ func TestSeekToTheStartDecodesWhatOpeningDoes(t *testing.T) {
 		"testdata/sample.mp4",    // H.264 with AAC: the seek goes by the video's keyframe
 		"testdata/sample_cover.mp3",
 		"testdata/sample.wav",
+		"testdata/sample.opus",     // Ogg Opus: its pre-skip after the seek (#109)
+		"testdata/sample_vp9.webm", // WebM with Opus: its first packet, stamped before 0 (#109)
+		"testdata/aac/he.m4a",      // HE-AAC: the decoder's state (#109)
+		"testdata/aac/hev2.m4a",
+		"testdata/aac/he.aac",
 	} {
 		dec, err := Open(path)
 		if errors.Is(err, ErrUnrecognizedInput) {
@@ -65,26 +88,26 @@ func TestSeekToTheStartDecodesWhatOpeningDoes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Open: %v", path, err)
 		}
-		opened := decodeAllAudio(t, dec)
+		opened, openedFrames := decodeStart(t, dec)
 		if err := dec.Seek(0); err != nil {
 			t.Fatalf("%s: Seek(0): %v", path, err)
 		}
 		if p := dec.Position(); p != 0 {
 			t.Errorf("%s: Position %v after Seek(0)", path, p)
 		}
-		again := decodeAllAudio(t, dec)
-		info := dec.AudioInfo()
+		again, againFrames := decodeStart(t, dec)
 		dec.Close()
+		t.Logf("%s: %d samples and %d video frames from the open, %d and %d after Seek(0)",
+			path, len(opened), openedFrames, len(again), againFrames)
+		if againFrames != openedFrames {
+			t.Errorf("%s: %d video frames after Seek(0), %d from the open", path, againFrames, openedFrames)
+		}
 		if len(again) != len(opened) {
 			t.Errorf("%s: %d samples after Seek(0), %d from the open", path, len(again), len(opened))
 			continue
 		}
-		// The first second: where a seek to the start went wrong. (The last
-		// samples of sample.mp4 differ by up to 17 after any second pass,
-		// fix or not: #109.)
-		second := min(len(opened), info.SampleRate*max(1, info.Channels))
-		for i := range opened[:second] {
-			if d := int(again[i]) - int(opened[i]); d > 16 || d < -16 {
+		for i := range opened {
+			if again[i] != opened[i] {
 				t.Errorf("%s: sample %d is %d after Seek(0), %d from the open", path, i, again[i], opened[i])
 				break
 			}

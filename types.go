@@ -47,9 +47,10 @@ type IDecoder interface {
 	Duration() float64
 	// Seek jumps to the given position in seconds: to the packet at or before
 	// it. Seek(0), or a time before 0, goes back to the stream's first packet,
-	// even one stamped before 0 (an MP4's AAC priming), so what follows is
-	// what the open decoded (#108). Opus, WebM and HE-AAC still differ there
-	// (#109).
+	// even one stamped before 0 (an MP4's AAC priming), with a fresh audio
+	// decoder, so what follows is what the open decoded, sample for sample
+	// (#108, #109). On Android and iOS, whose AAC decoders are the platform's,
+	// those are flushed instead, and that is not measured.
 	Seek(seconds float64) error
 	// SetAudioChannels rebuilds the resampler to emit n interleaved S16
 	// channels; n <= 0 restores the stream's native layout. Call before
