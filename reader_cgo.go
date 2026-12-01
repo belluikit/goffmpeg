@@ -115,7 +115,7 @@ func goffmpegReaderSeek(handle C.int64_t, offset C.int64_t, whence C.int) C.int6
 		return C.int64_t(rs.size)
 	}
 	if rs.seeker == nil {
-		return -1
+		return -2
 	}
 
 	pos, err := rs.seeker.Seek(int64(offset), int(whence))
@@ -125,16 +125,23 @@ func goffmpegReaderSeek(handle C.int64_t, offset C.int64_t, whence C.int) C.int6
 	return C.int64_t(pos)
 }
 
-// openReaderDecoder decodes from r without staging it on disk. If r also
-// implements io.Seeker the decoder gets full seek support; otherwise playback
-// is forward-only and Seek reports an error.
+// How a reader is presented to libavformat; bridge_reader.c has the same
+// values.
+const (
+	readerStream   = 0 // read forward, length unknown
+	readerSeekable = 1
+	readerSized    = 2 // read forward, length known
+)
+
+// openReaderDecoder decodes from r without staging it on disk; OpenReader says
+// what a reader's methods change.
 func openReaderDecoder(r io.Reader, options string) (IDecoder, error) {
 	if r == nil {
 		return nil, errors.New("goffmpeg: nil reader")
 	}
 
 	rs := &readerState{r: r, size: -1}
-	seekable := 0
+	seekable := readerStream
 	if sk, ok := r.(io.Seeker); ok {
 		// Measure the stream once so AVSEEK_SIZE can be answered, then restore
 		// the original position — probing starts from wherever the caller left it.
@@ -143,9 +150,14 @@ func openReaderDecoder(r io.Reader, options string) (IDecoder, error) {
 				if _, err := sk.Seek(start, io.SeekStart); err == nil {
 					rs.seeker = sk
 					rs.size = end
-					seekable = 1
+					seekable = readerSeekable
 				}
 			}
+		}
+	} else if sized, ok := r.(interface{ Size() int64 }); ok {
+		if n := sized.Size(); n >= 0 {
+			rs.size = n
+			seekable = readerSized
 		}
 	}
 

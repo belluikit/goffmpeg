@@ -160,6 +160,13 @@ func OpenWithOptions(url, options string) (IDecoder, error) {
 // read a trailing index (an unfragmented MP4 with its moov atom at the end,
 // for example) may fail to open at all.
 //
+// A reader that is not an io.Seeker may still know how long it is, as an HTTP
+// response does. If it has a Size() int64 method that reports 0 or more, the
+// demuxer is told that length, which some formats need for a Duration (an MP3
+// with no Xing header), and reads forward all the same. That is for a stream
+// where seeking is possible but expensive: given an io.Seeker, libavformat
+// looks at the end of many formats while it opens them.
+//
 // Requires cgo. Under CGO_ENABLED=0 this returns an error — use Open with a
 // path or URL instead.
 func OpenReader(r io.Reader) (IDecoder, error) {

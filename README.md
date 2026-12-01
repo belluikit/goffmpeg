@@ -109,7 +109,7 @@ that exports `decoder_get_yuv`.
 |---|---|
 | `Open(url)` | A file path or URL |
 | `OpenWithOptions(url, options)` | The same, with FFmpeg demuxer/protocol options as `"key=value,key=value"` |
-| `OpenReader(r)` / `OpenReaderWithOptions(r, options)` | An `io.Reader`, without staging it on disk. Seekable if `r` is an `io.Seeker`. cgo only |
+| `OpenReader(r)` / `OpenReaderWithOptions(r, options)` | An `io.Reader`, without staging it on disk. Seekable if `r` is an `io.Seeker`; read forward, with its length known, if it has a `Size() int64` instead. cgo only |
 | `OpenDevice(format, url, options)` | A capture device via libavdevice |
 | `ListInputSources(format)` | Lists capture devices as `DeviceInfo` |
 | `ListDeviceModes(format, url)` | Lists the modes a device accepts as `DeviceMode`; `DeviceMode.Options()` renders one as an `OpenDevice` options string |

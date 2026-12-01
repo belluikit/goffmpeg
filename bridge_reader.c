@@ -27,6 +27,7 @@ static int64_t goffmpeg_avio_seek(void *opaque, int64_t offset, int whence) {
     // The Go side reports "cannot do that" as -1; translate it into an errno
     // AVERROR so libavformat falls back to forward-only reading instead of
     // treating it as a hard failure.
+    if (r == -2) return AVERROR(ENOSYS); // as FFmpeg's http, on a server without Range
     if (r < 0) return AVERROR(EINVAL);
     return r;
 }
@@ -52,7 +53,9 @@ int decoder_open_reader_opts(Decoder *d, int64_t handle, int seekable, const cha
         av_freep(&d->avio_buf);
         return -5;
     }
-    if (!seekable) d->avio_ctx->seekable = 0;
+    // A reader of known length that cannot seek (2) keeps the callback, which
+    // answers AVSEEK_SIZE, as FFmpeg's http does for a server without Range.
+    if (seekable != 1) d->avio_ctx->seekable = 0;
 
     // On failure decoder_close reclaims the AVIOContext and the flag.
     int rc = decoder_alloc_context(d);
