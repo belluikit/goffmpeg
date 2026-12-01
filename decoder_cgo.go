@@ -313,6 +313,10 @@ func (d *cgoDecoder) bridgeSeek(seconds float64) int {
 	return int(C.decoder_seek(&d.d, C.double(seconds)))
 }
 
+func (d *cgoDecoder) SkipTo(seconds float64) error {
+	return d.interrupted.skipResult(int(C.decoder_skip(&d.d, C.double(seconds))))
+}
+
 // missingDecoderSupported reports whether this backend can report missing
 // decoders (#41). The cgo build compiles the bridge, so it always can.
 func missingDecoderSupported() bool { return true }

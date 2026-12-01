@@ -49,6 +49,8 @@ type cDecoder struct {
 	hw uintptr
 	// Packets sent to Android's audio decoder with no frame back (#95).
 	a_unanswered int32
+	// What SkipTo holds (#116), a C allocation the bridge owns.
+	skip uintptr
 }
 
 // The bridge returns C int, which is 32 bits. These must be declared int32,
@@ -78,6 +80,8 @@ var (
 	decoder_get_audio       func(d *cDecoder, buffer **byte) int32
 	decoder_close           func(d *cDecoder)
 	decoder_seek            func(d *cDecoder, seconds float64) int32
+	// nil against a libgoffmpeg older than #116; SkipTo then says so.
+	decoder_skip func(d *cDecoder, seconds float64) int32
 	// nil against a libgoffmpeg older than decoder_interrupt; Interrupt then
 	// does nothing.
 	decoder_interrupt func(d *cDecoder)
@@ -207,6 +211,9 @@ func init() {
 	}
 	if hasSymbol(lib, "decoder_interrupt") {
 		purego.RegisterLibFunc(&decoder_interrupt, lib, "decoder_interrupt")
+	}
+	if hasSymbol(lib, "decoder_skip") {
+		purego.RegisterLibFunc(&decoder_skip, lib, "decoder_skip")
 	}
 	if hasSymbol(lib, "decoder_struct_size") {
 		purego.RegisterLibFunc(&decoder_struct_size, lib, "decoder_struct_size")
@@ -566,6 +573,13 @@ func (d *puregoDecoder) Seek(seconds float64) error {
 
 func (d *puregoDecoder) bridgeSeek(seconds float64) int {
 	return int(decoder_seek(&d.d, seconds))
+}
+
+func (d *puregoDecoder) SkipTo(seconds float64) error {
+	if decoder_skip == nil {
+		return ErrSkipUnavailable
+	}
+	return d.interrupted.skipResult(int(decoder_skip(&d.d, seconds)))
 }
 
 // missingDecoderSupported reports whether the loaded libgoffmpeg exports what

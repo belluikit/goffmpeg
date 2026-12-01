@@ -5,6 +5,7 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/opt.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
@@ -813,6 +814,10 @@ const char *decoder_audio_decoder(Decoder *d) {
 // decoder_open (files/URLs), decoder_open_device (capture devices) and
 // decoder_open_reader (custom IO) so every entry point produces identical
 // decoding behaviour.
+static int skip_init(Decoder *d);
+static void skip_seeked(Decoder *d);
+static void skip_free(Decoder *d);
+
 int decoder_setup_streams(Decoder *d) {
     AVDictionary **probe_opts = NULL;
     unsigned probe_streams = d->fmt_ctx->nb_streams;
@@ -826,6 +831,7 @@ int decoder_setup_streams(Decoder *d) {
     (void)probe_streams;
 #endif
     if (probed < 0) return -2;
+    if (skip_init(d) < 0) return -4;
 
     // Video stream: none in an audio-only build, whose video packets are
     // then read and dropped (decoder_next sends a packet only to an open
@@ -1122,6 +1128,7 @@ int decoder_seek(Decoder *d, double seconds) {
     if (ret < 0) ret = av_seek_frame(d->fmt_ctx, -1, ts, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) return ret;
     if (decoder_interrupted(d)) return AVERROR_EXIT;
+    skip_seeked(d);
     if (d->v_ctx) avcodec_flush_buffers(d->v_ctx);
     if (d->a_ctx && !(start && reopen_audio(d) == 0)) avcodec_flush_buffers(d->a_ctx);
     // Packets kept for a MediaCodec fallback, or still to send after one, are
@@ -1131,6 +1138,189 @@ int decoder_seek(Decoder *d, double seconds) {
     // out after it; reinitialising discards them (#24).
     if (d->swr_ctx) swr_init(d->swr_ctx);
     d->swr_flushed = 0;
+    d->position = seconds;
+    return 0;
+}
+
+// The most decoder_skip holds: a group of pictures, between two keyframes, is
+// a few MB. One longer than this is decoded instead, from what is held.
+#define SKIP_MAX_BYTES (64 << 20)
+
+// How much audio before the position decoder_skip keeps, for a decoder that
+// needs some before its output is right, and a caller that places its samples
+// by the frames before them.
+#define SKIP_AUDIO_LEAD 1.0
+
+struct DecoderSkip {
+    // How far decoder_next has given out frames, in seconds: the last video
+    // frame's time, and the end of the last audio frame.
+    double v_out, a_out;
+    // Where an earlier skip left off dropping: nothing before it is held.
+    double from;
+    // The packets held, for decoder_next to decode before it reads on; next is
+    // the first not taken yet.
+    AVPacket **pkts;
+    int n, next, cap;
+};
+
+static void skip_drop(struct DecoderSkip *sk) {
+    for (int i = sk->next; i < sk->n; i++) av_packet_free(&sk->pkts[i]);
+    sk->n = sk->next = 0;
+}
+
+static int skip_init(Decoder *d) {
+    d->skip = av_mallocz(sizeof(*d->skip));
+    if (!d->skip) return AVERROR(ENOMEM);
+    d->skip->v_out = d->skip->a_out = d->skip->from = -INFINITY;
+    return 0;
+}
+
+static void skip_free(Decoder *d) {
+    if (!d->skip) return;
+    skip_drop(d->skip);
+    av_freep(&d->skip->pkts);
+    av_freep(&d->skip);
+}
+
+// skip_seeked forgets what was held and given out before a seek.
+static void skip_seeked(Decoder *d) {
+    skip_drop(d->skip);
+    d->skip->v_out = d->skip->a_out = d->skip->from = -INFINITY;
+}
+
+// skip_hold moves pkt to the end of the queue. The packet is freed on failure.
+static int skip_hold(struct DecoderSkip *sk, AVPacket *pkt) {
+    if (sk->n == sk->cap) {
+        int cap = sk->cap ? 2 * sk->cap : 256;
+        AVPacket **pkts = av_realloc_array(sk->pkts, cap, sizeof(*pkts));
+        if (!pkts) {
+            av_packet_free(&pkt);
+            return AVERROR(ENOMEM);
+        }
+        sk->pkts = pkts;
+        sk->cap = cap;
+    }
+    sk->pkts[sk->n++] = pkt;
+    return 0;
+}
+
+// read_packet reads the next packet into pkt: a held one, or a new one.
+static int read_packet(Decoder *d, AVPacket *pkt) {
+    struct DecoderSkip *sk = d->skip;
+    if (sk->next < sk->n) {
+        av_packet_move_ref(pkt, sk->pkts[sk->next]);
+        av_packet_free(&sk->pkts[sk->next]);
+        if (++sk->next == sk->n) sk->n = sk->next = 0;
+        return 0;
+    }
+    return av_read_frame(d->fmt_ctx, pkt);
+}
+
+// packet_time is t, a timestamp of pkt's, in seconds.
+static double packet_time(Decoder *d, const AVPacket *pkt, int64_t t) {
+    return t * av_q2d(d->fmt_ctx->streams[pkt->stream_index]->time_base);
+}
+
+// skip_drop_video drops the video packets of held, and takes their bytes off.
+// It reports whether there were any.
+static int skip_drop_video(Decoder *d, struct DecoderSkip *held, int64_t *bytes) {
+    int kept = 0, dropped = 0;
+    for (int i = 0; i < held->n; i++) {
+        AVPacket *p = held->pkts[i];
+        if (p->stream_index == d->v_stream_idx) {
+            *bytes -= p->size;
+            av_packet_free(&p);
+            dropped = 1;
+        } else {
+            held->pkts[kept++] = p;
+        }
+    }
+    held->n = kept;
+    return dropped;
+}
+
+int decoder_skip(Decoder *d, double seconds) {
+    if (decoder_interrupted(d)) return AVERROR_EXIT;
+    struct DecoderSkip *sk = d->skip;
+    if ((d->v_ctx && sk->v_out >= seconds) || (d->a_ctx && sk->a_out > seconds) ||
+        seconds < sk->from)
+        return GOFFMPEG_PASSED;
+
+    struct DecoderSkip held = {0};
+    int64_t bytes = 0;
+    double from = sk->from;
+    int v_dropped = 0, a_dropped = 0, ret = 0;
+    for (;;) {
+        ret = read_packet(d, d->pkt);
+        if (ret == AVERROR_EOF) {
+            ret = 0; // decoder_next finds it again, and what it means
+            break;
+        }
+        if (ret < 0) break;
+        int video = d->v_ctx && d->pkt->stream_index == d->v_stream_idx;
+        int audio = d->a_ctx && d->pkt->stream_index == d->a_stream_idx;
+        int64_t pts = d->pkt->pts, dts = d->pkt->dts;
+        if (pts == AV_NOPTS_VALUE) pts = dts;
+        if (dts == AV_NOPTS_VALUE) dts = pts;
+        int timed = pts != AV_NOPTS_VALUE;
+        if (audio && timed && packet_time(d, d->pkt, pts) < seconds - SKIP_AUDIO_LEAD) {
+            a_dropped = 1;
+            from = FFMAX(from, seconds - SKIP_AUDIO_LEAD);
+            audio = 0;
+        }
+        if (!video && !audio) {
+            av_packet_unref(d->pkt);
+            continue;
+        }
+        if (video && timed && (d->pkt->flags & AV_PKT_FLAG_KEY) && packet_time(d, d->pkt, pts) <= seconds &&
+            skip_drop_video(d, &held, &bytes)) {
+            v_dropped = 1;
+            from = FFMAX(from, packet_time(d, d->pkt, pts));
+        }
+        int there = timed && (video || !d->v_ctx) && packet_time(d, d->pkt, dts) >= seconds;
+        AVPacket *p = av_packet_alloc();
+        if (!p) {
+            av_packet_unref(d->pkt);
+            ret = AVERROR(ENOMEM);
+            break;
+        }
+        av_packet_move_ref(p, d->pkt);
+        bytes += p->size;
+        if ((ret = skip_hold(&held, p)) < 0) break;
+        if (there || bytes >= SKIP_MAX_BYTES) break;
+    }
+    if (ret < 0) {
+        skip_drop(&held);
+        av_freep(&held.pkts);
+        return decoder_interrupted(d) ? AVERROR_EXIT : ret;
+    }
+    // What is left of an earlier skip's packets comes after those held now.
+    while (sk->next < sk->n) {
+        AVPacket *p = sk->pkts[sk->next++];
+        if ((ret = skip_hold(&held, p)) < 0) {
+            skip_drop(&held);
+            av_freep(&held.pkts);
+            return ret;
+        }
+    }
+    av_freep(&sk->pkts);
+    sk->pkts = held.pkts;
+    sk->n = held.n;
+    sk->cap = held.cap;
+    sk->next = 0;
+    sk->from = from;
+
+    // A stream none of whose packets were dropped goes on where it was, with
+    // what its decoder holds.
+    if (v_dropped) {
+        avcodec_flush_buffers(d->v_ctx);
+        hw_seeked(d);
+    }
+    if (a_dropped) {
+        avcodec_flush_buffers(d->a_ctx);
+        if (d->swr_ctx) swr_init(d->swr_ctx);
+        d->swr_flushed = 0;
+    }
     d->position = seconds;
     return 0;
 }
@@ -1176,6 +1366,7 @@ int decoder_next(Decoder *d) {
                     d->height = d->v_frame->height;
                 }
                 frame_position(d, d->v_frame, d->v_stream_idx);
+                d->skip->v_out = d->position;
                 return 1;
             }
             if (ret == GOFFMPEG_NO_VIDEO_FRAME) return ret;
@@ -1189,6 +1380,9 @@ int decoder_next(Decoder *d) {
                     av_log(d->a_ctx, AV_LOG_VERBOSE, "first frame after %d packets\n", d->a_unanswered);
                 d->a_unanswered = -1;
                 frame_position(d, d->a_frame, d->a_stream_idx);
+                d->skip->a_out = d->position;
+                if (d->a_frame->sample_rate > 0)
+                    d->skip->a_out += (double)d->a_frame->nb_samples / d->a_frame->sample_rate;
                 return 2;
             }
             // The phone's decoder failing, or drained, before its first frame
@@ -1228,7 +1422,7 @@ int decoder_next(Decoder *d) {
             continue;
         }
 
-        int ret = av_read_frame(d->fmt_ctx, d->pkt);
+        int ret = read_packet(d, d->pkt);
         // EAGAIN is a non-blocking device saying "not yet" and must not be
         // confused with either an end or a failure (#4).
         if (ret == AVERROR(EAGAIN)) return GOFFMPEG_AGAIN;
@@ -1452,6 +1646,7 @@ void decoder_close(Decoder *d) {
     if (d->v_ctx) avcodec_free_context(&d->v_ctx);
     if (d->a_ctx) avcodec_free_context(&d->a_ctx);
     hw_free(d);
+    skip_free(d);
     if (d->fmt_ctx) avformat_close_input(&d->fmt_ctx);
     if (d->pkt) av_packet_free(&d->pkt);
     // Custom IO is not owned by fmt_ctx, so avformat_close_input leaves it

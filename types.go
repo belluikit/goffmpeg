@@ -63,6 +63,21 @@ type IDecoder interface {
 	// (#108, #109). On Android and iOS, whose AAC decoders are the platform's,
 	// those are flushed instead, and that is not measured.
 	Seek(seconds float64) error
+	// SkipTo reads on to the given position in seconds without decoding, for
+	// an input Seek does not work in: one that is only read forward, such as
+	// a URL whose server ignores Range, or a reader that cannot seek. Next
+	// then decodes from the last video keyframe at or before the position, or
+	// from where it was if there is none on the way, and the audio from a
+	// second before it, so a caller decodes on to the position as after Seek.
+	//
+	// It goes forward only: ErrSkipPassed reports a position Next has already
+	// given out frames past, which takes opening the input again. A position
+	// past the end is the end. Between two keyframes it holds the packets,
+	// up to 64 MB, and leaves what is past that to be decoded.
+	//
+	// Under CGO_ENABLED=0 it needs a libgoffmpeg that exports decoder_skip;
+	// against an older one it returns ErrSkipUnavailable.
+	SkipTo(seconds float64) error
 	// SetAudioChannels rebuilds the resampler to emit n interleaved S16
 	// channels; n <= 0 restores the stream's native layout. Call before
 	// decoding starts — rebuilding discards buffered resampler state.
@@ -263,6 +278,14 @@ var ErrDeviceListUnavailable = errors.New("goffmpeg: the loaded libgoffmpeg expo
 // It is reported only for a non-empty options string: with no options to lose,
 // OpenWithOptions falls back to the plain entry point and succeeds.
 var ErrOpenOptionsUnavailable = errors.New("goffmpeg: the loaded libgoffmpeg accepts no open options — rebuild the shared library, or build with cgo")
+
+// ErrSkipPassed is returned by SkipTo for a position that has been passed.
+var ErrSkipPassed = errors.New("goffmpeg: the position to skip to has been passed")
+
+// ErrSkipUnavailable is returned by SkipTo under purego when the loaded
+// libgoffmpeg predates it. Same cause and same remedy as
+// ErrDeviceListUnavailable.
+var ErrSkipUnavailable = errors.New("goffmpeg: the loaded libgoffmpeg exports no decoder_skip — rebuild the shared library, or build with cgo")
 
 // ErrDeviceListNoDevices is returned when the host produced no device list at
 // all, which in practice means it has no capture hardware attached.
@@ -471,6 +494,9 @@ const goffmpegNoAudioFrame = 5
 
 // goffmpegNoVideoFrame mirrors GOFFMPEG_NO_VIDEO_FRAME in bridge.h.
 const goffmpegNoVideoFrame = 6
+
+// goffmpegPassed mirrors GOFFMPEG_PASSED in bridge.h.
+const goffmpegPassed = 7
 
 // noFrameError is what Next returns when the phone's own decoder opened and
 // returned no frame (#95, #77 decision A): it failed before its first frame,

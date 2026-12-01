@@ -26,6 +26,20 @@ func (s *interruptState) seekResult(res int) error {
 	return nil
 }
 
+// skipResult turns decoder_skip's return code into SkipTo's error.
+func (s *interruptState) skipResult(res int) error {
+	if s.set.Load() {
+		res = int(avErrorExit)
+	}
+	switch {
+	case res == goffmpegPassed:
+		return ErrSkipPassed
+	case res < 0:
+		return fmt.Errorf("skip failed: %w", AVError(res))
+	}
+	return nil
+}
+
 // nextResult turns decoder_next's return code into Next's result.
 func (s *interruptState) nextResult(res int) (MediaType, error) {
 	if s.set.Load() {

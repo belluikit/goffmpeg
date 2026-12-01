@@ -128,6 +128,12 @@ another goroutine before `Close`: the blocked `Seek` or `Next` returns an
 error at FFmpeg's next interrupt check. A decoder from `OpenReader` stops at
 its next call to the reader, so cancel a reader that can block yourself.
 
+`Seek` does not work in an input that is only read forward: a URL whose server
+ignores `Range`, or a reader that cannot seek. `SkipTo` reads on there without
+decoding, and `Next` goes on from the last video keyframe at or before the
+position. For a position that has been passed it returns `ErrSkipPassed`; open
+the input again and skip from its start.
+
 Capture devices per platform:
 
 | Platform | `format` | `url` |
