@@ -57,7 +57,13 @@ type IDecoder interface {
 	// Duration returns the total media duration in seconds (0 if unknown).
 	Duration() float64
 	// Seek jumps to the given position in seconds: to the packet at or before
-	// it. Seek(0), or a time before 0, goes back to the stream's first packet,
+	// it, and for video to the last keyframe at or before it, which Next then
+	// decodes from. In an MPEG-TS or an MPEG-PS with video, which have no
+	// index, it reads the packets from that keyframe to the position, and the
+	// audio starts within the second before it, as after SkipTo (#118; under
+	// CGO_ENABLED=0 with a libgoffmpeg that has it).
+	//
+	// Seek(0), or a time before 0, goes back to the stream's first packet,
 	// even one stamped before 0 (an MP4's AAC priming), with a fresh audio
 	// decoder, so what follows is what the open decoded, sample for sample
 	// (#108, #109). On Android and iOS, whose AAC decoders are the platform's,

@@ -1100,6 +1100,8 @@ static int reopen_audio(Decoder *d) {
     return 0;
 }
 
+static int seek_keyframe(Decoder *d, double seconds);
+
 int decoder_seek(Decoder *d, double seconds) {
     if (decoder_interrupted(d)) return AVERROR_EXIT;
     if (seconds < 0) seconds = 0;
@@ -1119,7 +1121,11 @@ int decoder_seek(Decoder *d, double seconds) {
     // (#109). By the audio stream it keeps it. The video starts at the start
     // either way.
     int start = seconds == 0;
-    if (start) {
+    // 1 is a seek done, 0 is one for FFmpeg to do.
+    int found = seek_keyframe(d, seconds);
+    if (found < 0) return found;
+    if (found) ret = 0;
+    if (ret < 0 && start) {
         int idx = d->a_frame ? d->a_stream_idx : -1;
         int64_t before = idx < 0 ? -AV_TIME_BASE
             : av_rescale_q(-AV_TIME_BASE, AV_TIME_BASE_Q, d->fmt_ctx->streams[idx]->time_base);
@@ -1128,7 +1134,7 @@ int decoder_seek(Decoder *d, double seconds) {
     if (ret < 0) ret = av_seek_frame(d->fmt_ctx, -1, ts, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) return ret;
     if (decoder_interrupted(d)) return AVERROR_EXIT;
-    skip_seeked(d);
+    if (!found) skip_seeked(d); // else what is held is from after the seek
     if (d->v_ctx) avcodec_flush_buffers(d->v_ctx);
     if (d->a_ctx && !(start && reopen_audio(d) == 0)) avcodec_flush_buffers(d->a_ctx);
     // Packets kept for a MediaCodec fallback, or still to send after one, are
@@ -1150,6 +1156,21 @@ int decoder_seek(Decoder *d, double seconds) {
 // needs some before its output is right, and a caller that places its samples
 // by the frames before them.
 #define SKIP_AUDIO_LEAD 1.0
+
+// seek_keyframe looks for a keyframe from SEEK_BACK seconds before the
+// position, then from four times that, up to SEEK_BACK_MAX: past x264's default
+// of 250 pictures at one a second.
+#define SEEK_BACK 2.0
+#define SEEK_BACK_MAX 512.0
+// Audio this far past the position, at a point in the file where the video
+// has not reached it, means the video has ended. It is far: FFmpeg's own MPEG-TS
+// muxer can write the audio a minute ahead of the video (62 s measured, in a
+// file whose video ended first).
+#define SEEK_AUDIO_AHEAD SEEK_BACK_MAX
+// How long after it is decoded a picture can be shown, with room: 16 pictures
+// at 24 a second is 0.7 s. For a keyframe with only a decoding time, as
+// MPEG-PS has.
+#define SEEK_REORDER 1.0
 
 struct DecoderSkip {
     // How far decoder_next has given out frames, in seconds: the last video
@@ -1204,6 +1225,17 @@ static int skip_hold(struct DecoderSkip *sk, AVPacket *pkt) {
     return 0;
 }
 
+// skip_take makes held the packets to decode next, in place of those there.
+static void skip_take(struct DecoderSkip *sk, struct DecoderSkip *held, double from) {
+    skip_drop(sk);
+    av_freep(&sk->pkts);
+    sk->pkts = held->pkts;
+    sk->n = held->n;
+    sk->cap = held->cap;
+    sk->next = 0;
+    sk->from = from;
+}
+
 // read_packet reads the next packet into pkt: a held one, or a new one.
 static int read_packet(Decoder *d, AVPacket *pkt) {
     struct DecoderSkip *sk = d->skip;
@@ -1239,6 +1271,83 @@ static int skip_drop_video(Decoder *d, struct DecoderSkip *held, int64_t *bytes)
     return dropped;
 }
 
+// What skip_scan found, besides the packets it holds.
+struct SkipScan {
+    double from;              // nothing before it is held
+    int v_dropped, a_dropped; // whether any were dropped
+    int key;                  // the video held starts at a keyframe at or before the position
+};
+
+// What skip_scan reads on from: where the decoder was, or a seek, to the start
+// of the file or into its middle, in a format that knows no keyframes.
+enum { SCAN_ON, SCAN_FROM_START, SCAN_FROM_MIDDLE };
+
+// skip_scan reads on to seconds and holds in held what decoding it takes: the
+// video from the last keyframe at or before it, and the audio from
+// SKIP_AUDIO_LEAD before it. Without such a keyframe it holds the video from
+// where it read on from, but none of the middle of a file. The end of the input
+// is no error: decoder_next finds it again, and what it means. On an error
+// nothing is held.
+static int skip_scan(Decoder *d, double seconds, int from, struct DecoderSkip *held, struct SkipScan *r) {
+    int64_t bytes = 0;
+    double v_last = -INFINITY;
+    int ret = 0;
+    for (;;) {
+        ret = read_packet(d, d->pkt);
+        if (ret == AVERROR_EOF) return 0;
+        if (ret < 0) break;
+        int video = d->v_ctx && d->pkt->stream_index == d->v_stream_idx;
+        int audio = d->a_ctx && d->pkt->stream_index == d->a_stream_idx;
+        int64_t pts = d->pkt->pts, dts = d->pkt->dts;
+        if (pts == AV_NOPTS_VALUE) pts = dts;
+        if (dts == AV_NOPTS_VALUE) dts = pts;
+        int timed = pts != AV_NOPTS_VALUE;
+        int restart = 0;
+        // When the picture of this packet is shown, or at the latest.
+        double shown = timed ? packet_time(d, d->pkt, pts) : 0;
+        int there = timed && (video || !d->v_ctx) && packet_time(d, d->pkt, dts) >= seconds;
+        if (from != SCAN_ON && timed) {
+            // Where the video has ended, the audio says when to stop. Where
+            // the timestamps start over, the position is not ahead, and a
+            // keyframe there is not one on the way to it.
+            if (audio && packet_time(d, d->pkt, dts) >= seconds + SEEK_AUDIO_AHEAD) there = 1;
+            if (video && packet_time(d, d->pkt, dts) < v_last) there = restart = 1;
+            if (video) v_last = packet_time(d, d->pkt, dts);
+            if (d->pkt->pts == AV_NOPTS_VALUE) shown += SEEK_REORDER;
+        }
+        if (audio && timed && packet_time(d, d->pkt, pts) < seconds - SKIP_AUDIO_LEAD) {
+            r->a_dropped = 1;
+            r->from = FFMAX(r->from, seconds - SKIP_AUDIO_LEAD);
+            audio = 0;
+        }
+        if (video && timed && (d->pkt->flags & AV_PKT_FLAG_KEY) && shown <= seconds && !restart) {
+            if (skip_drop_video(d, held, &bytes) || (from == SCAN_FROM_MIDDLE && !r->key)) {
+                r->v_dropped = 1;
+                r->from = FFMAX(r->from, shown);
+            }
+            r->key = 1;
+        }
+        if (from == SCAN_FROM_MIDDLE && !r->key) video = 0;
+        if (video || audio) {
+            AVPacket *p = av_packet_alloc();
+            if (!p) {
+                av_packet_unref(d->pkt);
+                ret = AVERROR(ENOMEM);
+                break;
+            }
+            av_packet_move_ref(p, d->pkt);
+            bytes += p->size;
+            if ((ret = skip_hold(held, p)) < 0) break;
+        } else {
+            av_packet_unref(d->pkt);
+        }
+        if (there || bytes >= SKIP_MAX_BYTES) return 0;
+    }
+    skip_drop(held);
+    av_freep(&held->pkts);
+    return decoder_interrupted(d) ? AVERROR_EXIT : ret;
+}
+
 int decoder_skip(Decoder *d, double seconds) {
     if (decoder_interrupted(d)) return AVERROR_EXIT;
     struct DecoderSkip *sk = d->skip;
@@ -1247,53 +1356,9 @@ int decoder_skip(Decoder *d, double seconds) {
         return GOFFMPEG_PASSED;
 
     struct DecoderSkip held = {0};
-    int64_t bytes = 0;
-    double from = sk->from;
-    int v_dropped = 0, a_dropped = 0, ret = 0;
-    for (;;) {
-        ret = read_packet(d, d->pkt);
-        if (ret == AVERROR_EOF) {
-            ret = 0; // decoder_next finds it again, and what it means
-            break;
-        }
-        if (ret < 0) break;
-        int video = d->v_ctx && d->pkt->stream_index == d->v_stream_idx;
-        int audio = d->a_ctx && d->pkt->stream_index == d->a_stream_idx;
-        int64_t pts = d->pkt->pts, dts = d->pkt->dts;
-        if (pts == AV_NOPTS_VALUE) pts = dts;
-        if (dts == AV_NOPTS_VALUE) dts = pts;
-        int timed = pts != AV_NOPTS_VALUE;
-        if (audio && timed && packet_time(d, d->pkt, pts) < seconds - SKIP_AUDIO_LEAD) {
-            a_dropped = 1;
-            from = FFMAX(from, seconds - SKIP_AUDIO_LEAD);
-            audio = 0;
-        }
-        if (!video && !audio) {
-            av_packet_unref(d->pkt);
-            continue;
-        }
-        if (video && timed && (d->pkt->flags & AV_PKT_FLAG_KEY) && packet_time(d, d->pkt, pts) <= seconds &&
-            skip_drop_video(d, &held, &bytes)) {
-            v_dropped = 1;
-            from = FFMAX(from, packet_time(d, d->pkt, pts));
-        }
-        int there = timed && (video || !d->v_ctx) && packet_time(d, d->pkt, dts) >= seconds;
-        AVPacket *p = av_packet_alloc();
-        if (!p) {
-            av_packet_unref(d->pkt);
-            ret = AVERROR(ENOMEM);
-            break;
-        }
-        av_packet_move_ref(p, d->pkt);
-        bytes += p->size;
-        if ((ret = skip_hold(&held, p)) < 0) break;
-        if (there || bytes >= SKIP_MAX_BYTES) break;
-    }
-    if (ret < 0) {
-        skip_drop(&held);
-        av_freep(&held.pkts);
-        return decoder_interrupted(d) ? AVERROR_EXIT : ret;
-    }
+    struct SkipScan r = {.from = sk->from};
+    int ret = skip_scan(d, seconds, SCAN_ON, &held, &r);
+    if (ret < 0) return ret;
     // What is left of an earlier skip's packets comes after those held now.
     while (sk->next < sk->n) {
         AVPacket *p = sk->pkts[sk->next++];
@@ -1303,25 +1368,71 @@ int decoder_skip(Decoder *d, double seconds) {
             return ret;
         }
     }
-    av_freep(&sk->pkts);
-    sk->pkts = held.pkts;
-    sk->n = held.n;
-    sk->cap = held.cap;
-    sk->next = 0;
-    sk->from = from;
+    skip_take(sk, &held, r.from);
 
     // A stream none of whose packets were dropped goes on where it was, with
     // what its decoder holds.
-    if (v_dropped) {
+    if (r.v_dropped) {
         avcodec_flush_buffers(d->v_ctx);
         hw_seeked(d);
     }
-    if (a_dropped) {
+    if (r.a_dropped) {
         avcodec_flush_buffers(d->a_ctx);
         if (d->swr_ctx) swr_init(d->swr_ctx);
         d->swr_flushed = 0;
     }
     d->position = seconds;
+    return 0;
+}
+
+// seek_keyframe seeks in the formats FFmpeg's seek knows no keyframes in,
+// MPEG-TS and MPEG-PS (#118). Those have no index. FFmpeg searches them by
+// timestamp and takes every packet for a keyframe (mpegts_get_dts), so it
+// lands between two, and the decoder gives no picture, or a broken one, up to
+// the next. And a seek to the start goes by the audio, whose first packet
+// comes after the video's first keyframe.
+//
+// So it seeks to before the position and reads on to it, holding the packets
+// from the last keyframe on the way (skip_scan); with no keyframe on the way,
+// it tries again from further back, to the start of the file. A seek to the
+// start is to the file's first byte.
+//
+// Where there is none for SEEK_BACK_MAX, the video has ended long before. It
+// then seeks by the audio: by the video, FFmpeg lands near the end of the file.
+//
+// It returns 1 when it has sought, and 0 to leave it to FFmpeg's seek: in
+// another format, and in an input that cannot seek.
+static int seek_keyframe(Decoder *d, double seconds) {
+    const char *format = d->fmt_ctx->iformat->name;
+    AVIOContext *pb = d->fmt_ctx->pb;
+    if (!d->v_ctx || (strcmp(format, "mpegts") && strcmp(format, "mpeg"))) return 0;
+    if (!pb || !(pb->seekable & AVIO_SEEKABLE_NORMAL)) return 0;
+
+    AVRational tb = d->fmt_ctx->streams[d->v_stream_idx]->time_base;
+    double start = d->fmt_ctx->start_time == AV_NOPTS_VALUE ? 0 : (double)d->fmt_ctx->start_time / AV_TIME_BASE;
+    for (double back = SEEK_BACK; back <= SEEK_BACK_MAX; back *= 4) {
+        int first = seconds - back <= start || seconds == 0;
+        int ret = first ? av_seek_frame(d->fmt_ctx, -1, 0, AVSEEK_FLAG_BYTE)
+                        : av_seek_frame(d->fmt_ctx, d->v_stream_idx, (int64_t)((seconds - back) / av_q2d(tb)), AVSEEK_FLAG_BACKWARD);
+        if (decoder_interrupted(d)) return AVERROR_EXIT;
+        if (ret < 0) return 0;
+        skip_seeked(d);
+        if (seconds <= FFMAX(start, 0)) return 1;
+
+        struct DecoderSkip held = {0};
+        struct SkipScan r = {.from = -INFINITY};
+        if ((ret = skip_scan(d, seconds, first ? SCAN_FROM_START : SCAN_FROM_MIDDLE, &held, &r)) < 0) return ret;
+        if (first || r.key) {
+            skip_take(d->skip, &held, r.from);
+            return 1;
+        }
+        skip_drop(&held);
+        av_freep(&held.pkts);
+    }
+    if (d->a_ctx) {
+        tb = d->fmt_ctx->streams[d->a_stream_idx]->time_base;
+        if (av_seek_frame(d->fmt_ctx, d->a_stream_idx, (int64_t)(seconds / av_q2d(tb)), AVSEEK_FLAG_BACKWARD) >= 0) return 1;
+    }
     return 0;
 }
 
