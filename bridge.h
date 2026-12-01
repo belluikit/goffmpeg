@@ -70,6 +70,10 @@ typedef struct {
     // decoder that opens and never returns a frame ends Next with
     // GOFFMPEG_NO_AUDIO_FRAME (#95).
     int a_unanswered;
+
+    // decoder_skip's state (#116), allocated in C by decoder_setup_streams.
+    // bridge.c owns the struct; nothing else reads it.
+    struct DecoderSkip *skip;
 } Decoder;
 
 // NOTE: decoder_purego.go mirrors this struct field-for-field in Go, and the C
@@ -177,6 +181,14 @@ int decoder_open_device_err(Decoder *d, const char *format, const char *url,
 int decoder_open_reader_opts(Decoder *d, int64_t handle, int seekable, const char *options, int *averr);
 int decoder_open_reader(Decoder *d, int64_t handle, int seekable);
 int decoder_seek(Decoder *d, double seconds);
+// decoder_skip reads on to seconds without decoding (#116): decoder_next then
+// decodes from the last video keyframe at or before it, or from where it was if
+// there is none on the way, and the audio from a second before it. It goes
+// forward only: GOFFMPEG_PASSED is a position a frame at or past which has been
+// given out already. It can stop early, at SKIP_MAX_BYTES held, and at the end
+// of the input; decoding on reaches seconds either way.
+#define GOFFMPEG_PASSED 7
+int decoder_skip(Decoder *d, double seconds);
 // decoder_interrupt makes FFmpeg abandon whatever blocking I/O d is in, and
 // every later one: an open, av_read_frame or av_seek_frame on a network input
 // returns AVERROR_EXIT at its next interrupt check instead of finishing. It is
