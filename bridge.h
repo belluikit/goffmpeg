@@ -165,7 +165,8 @@ int decoder_open_device_err(Decoder *d, const char *format, const char *url,
 // decoder_open_reader feeds libavformat from a Go io.Reader through a custom
 // AVIOContext. handle identifies the reader in the Go-side registry; pass
 // seekable=0 for a pure stream, which disables the seek callback and limits
-// format probing to what can be read forward. Defined in bridge_reader.c,
+// format probing to what can be read forward, or 2 for one whose length is
+// known, which the callback reports and nothing else. Defined in bridge_reader.c,
 // which is compiled only into the cgo build — the purego shared library does
 // not export this symbol.
 //
