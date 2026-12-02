@@ -125,7 +125,8 @@ func TestRejectedPacketsDropped(t *testing.T) {
 func decodeClip(t *testing.T, path string) (video, audio int, err error) {
 	t.Helper()
 	dec, err := Open(path)
-	if errors.Is(err, ErrUnrecognizedInput) {
+	// A clip with video alone has nothing an audio-only build decodes.
+	if errors.Is(err, ErrUnrecognizedInput) || errors.Is(err, ErrNoDecoder) {
 		t.Skip("not in the loaded codec set")
 	}
 	if err != nil {
