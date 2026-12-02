@@ -1181,6 +1181,10 @@ struct DecoderSkip {
     // frame's time, and the end of the last audio frame. v_end is the end of
     // the last video frame.
     double v_out, a_out, v_end;
+    // How many packets each decoder has rejected as invalid data since its
+    // last frame, or the open or a seek (#120). Kept here, not in Decoder,
+    // which the purego backend mirrors field for field.
+    int v_rejected, a_rejected;
     // Where an earlier skip left off dropping: nothing before it is held.
     double from;
     // The packets held, for decoder_next to decode before it reads on; next is
@@ -1211,6 +1215,7 @@ static void skip_free(Decoder *d) {
 // skip_seeked forgets what was held and given out before a seek.
 static void skip_seeked(Decoder *d) {
     skip_drop(d->skip);
+    d->skip->v_rejected = d->skip->a_rejected = 0;
     d->skip->v_out = d->skip->a_out = d->skip->v_end = d->skip->from = -INFINITY;
 }
 
@@ -1695,6 +1700,27 @@ static int receive(AVCodecContext *ctx, AVFrame *f) {
     return ret == 0 ? 1 : ret;
 }
 
+// The most packets a decoder may reject as invalid data, with no frame from it
+// in between, before decoder_next reports it (#120).
+#define INVALID_PACKETS_MAX 64
+
+// rejected drops a packet ctx rejected as invalid data, err being what sending
+// it returned, or for video receiving a frame (FFmpeg's h264 with frame
+// threads reports some there), and reports it once INVALID_PACKETS_MAX
+// have been rejected with no frame from that decoder in between, or when the
+// stream ends having given out no frame. A seek in an MPEG-PS can leave half an
+// MP2 frame, which FFmpeg's mp2 decoder rejects ("Header missing"), and the
+// decoding after it is fine. Returned, it ended a player's source: on a
+// DVD-like clip, 292 of 299 seeks did. A stream that is broken throughout
+// still reports it. The ffmpeg command line drops every such packet.
+static int rejected(Decoder *d, AVCodecContext *ctx, int err) {
+    if (err != AVERROR_INVALIDDATA) return err;
+    int *n = ctx == d->v_ctx ? &d->skip->v_rejected : &d->skip->a_rejected;
+    if (++*n >= INVALID_PACKETS_MAX) return err;
+    av_log(ctx, AV_LOG_WARNING, "dropped a packet that does not decode (%d since a frame)\n", *n);
+    return 0;
+}
+
 // decoder_next takes frames the decoders already hold before reading another
 // packet, so a packet that decodes to several frames loses none. At the end of
 // the input it drains them: frame threading holds back about a frame per
@@ -1717,9 +1743,11 @@ int decoder_next(Decoder *d) {
                 }
                 frame_position(d, d->v_frame, d->v_stream_idx);
                 d->skip->v_out = d->position;
+                d->skip->v_rejected = 0;
                 return 1;
             }
             if (ret == GOFFMPEG_NO_VIDEO_FRAME) return ret;
+            if (ret < 0 && rejected(d, d->v_ctx, ret) == 0) continue;
             if (ret < 0 && ret != AVERROR_EOF) return ret;
             v_done = ret == AVERROR_EOF;
         }
@@ -1733,6 +1761,7 @@ int decoder_next(Decoder *d) {
                 d->skip->a_out = d->position;
                 if (d->a_frame->sample_rate > 0)
                     d->skip->a_out += (double)d->a_frame->nb_samples / d->a_frame->sample_rate;
+                d->skip->a_rejected = 0;
                 return 2;
             }
             // The phone's decoder failing, or drained, before its first frame
@@ -1744,6 +1773,12 @@ int decoder_next(Decoder *d) {
             a_done = ret == AVERROR_EOF;
         }
         if (v_done && a_done) {
+            // A stream that rejected packets and gave out no frame, since the
+            // open or a seek, reports it at the end, rather than ending in
+            // silence (#95, #120).
+            if ((d->v_frame && d->skip->v_rejected > 0 && !isfinite(d->skip->v_out)) ||
+                (d->a_frame && d->skip->a_rejected > 0 && !isfinite(d->skip->a_out)))
+                return AVERROR_INVALIDDATA;
             // A rate conversion leaves swresample holding a few samples that
             // only a flush releases, so they come out once more as a last
             // audio frame with no samples of its own, which decoder_get_audio
@@ -1806,6 +1841,7 @@ int decoder_next(Decoder *d) {
         // With no software decoder (H.264 on Android, #77) it is the end.
         if (ret < 0 && ret != AVERROR(EAGAIN) && ctx == d->v_ctx && hw_no_fallback_failed(d)) return GOFFMPEG_NO_VIDEO_FRAME;
         if (ret < 0 && ctx == d->v_ctx && hw_refused(d)) ret = 0;
+        if (ctx) ret = rejected(d, ctx, ret);
         if (ret < 0) return ret;
     }
 }

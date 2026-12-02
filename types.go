@@ -115,6 +115,12 @@ type IDecoder interface {
 	//
 	// ErrAgain is not a failure: see its documentation for the loop shape a
 	// capture device needs.
+	//
+	// A packet a decoder rejects as invalid data is dropped, with a warning in
+	// the log, and decoding goes on, as the ffmpeg command line does: a seek
+	// in an MPEG-PS can leave half an audio frame. Next reports the error once
+	// a decoder has rejected 64 packets with no frame between them, or when a
+	// stream ends having given out no frame since the open or the last seek.
 	Next() (MediaType, error)
 	// GetRGBA converts the video frame Next just produced into rgba, which must
 	// be VideoInfo's size: a stride of 4*Width and at least Height rows. A
