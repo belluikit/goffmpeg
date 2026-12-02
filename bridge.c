@@ -178,6 +178,11 @@ static AVCodecContext *open_mediacodec_aac(AVStream *st) {
 // probing then goes on without decoding the stream, needing no pixel format.
 // The colour description, which probing used to learn from FFmpeg's h264,
 // h264_mediacodec now takes from the SPS itself (patches/0008).
+//
+// The options are per stream, and only patches/0011 makes FFmpeg decode each
+// packet with its own stream's: it used the first unfinished stream's, so the
+// H.264 whitelist reached AAC in a TS and the file opened with no audio
+// (#131).
 static AVDictionary **mediacodec_probe_opts(AVFormatContext *fmt) {
     AVDictionary **opts = NULL;
     int no_h264 = !avcodec_find_decoder_by_name("h264");

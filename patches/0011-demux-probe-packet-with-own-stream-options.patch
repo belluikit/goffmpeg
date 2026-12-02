@@ -1,0 +1,48 @@
+avformat/demux: probe a packet with its own stream's options
+
+goffmpeg #131. Upstream: not submitted yet. FFmpeg master has the same
+line (checked 2026-12-01).
+
+avformat_find_stream_info takes one options dictionary per stream. In
+the read loop, try_decode_frame got options[i], where i is the first
+stream that still needs probing, not the stream of the packet being
+decoded. Every packet was decoded with that one stream's options for as
+long as it stayed unfinished.
+
+That shows wherever a stream's decoder is first opened in the loop,
+which is the case for a stream whose codec mpegts still probes
+(request_probe; mpegts.c sets 50 for AAC). A stream whose decoder opens
+before the loop, as an MP4's AAC does, gets its own options there and
+is not affected.
+
+A caller that keeps one stream from being decoded, here
+codec_whitelist=none on an H.264 stream so that probing opens no
+second hardware decoder, lost the other streams with it: the H.264
+stream never finishes, so the AAC stream's decoder was opened with the
+H.264 stream's whitelist, failed, and probing ended with no sample
+rate. av_find_best_stream then found no audio stream.
+
+Measured with a minimal macOS build (mpegts and mov demuxers, h264
+and aac parsers and decoders) and per-stream options where only the
+H.264 stream has codec_whitelist=none. Before: four H.264 + AAC TS
+files end probing with AAC at 0 Hz, 0 channels, no sample format, and
+av_find_best_stream(AUDIO) fails. After: 44100 Hz, 1 channel, fltp,
+stream 1 found, as with no options at all. An MP4 of the same streams
+gives the same result before and after. On Android (MediaCodec, where
+the whitelist keeps h264_mediacodec out of probing), the same TS files
+opened with no audio before.
+
+diff --git a/libavformat/demux.c b/libavformat/demux.c
+index 193fd17739..f0d922bc11 100644
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -2934,7 +2934,8 @@ int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options)
+          * the channel configuration and does not only trust the values from
+          * the container. */
+         try_decode_frame(ic, st, pkt,
+-                         (options && i < orig_nb_streams) ? &options[i] : NULL);
++                         (options && pkt->stream_index < orig_nb_streams) ?
++                         &options[pkt->stream_index] : NULL);
+ 
+         if (ic->flags & AVFMT_FLAG_NOBUFFER)
+             av_packet_unref(pkt1);

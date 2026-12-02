@@ -233,8 +233,8 @@ high band and HE-AACv2 its stereo. Opening an input with AAC costs more:
 84–155 ms on the OnePlus and 76–215 ms on the Pixel, against 1–24 ms with
 FFmpeg's decoder, because
 FFmpeg's stream probing opens one MediaCodec decoder to learn the stream's
-real format and playback opens a second. Three FFmpeg patches make it work
-(`patches/0002`–`0004`, see BUILDING.md).
+real format and playback opens a second. Four FFmpeg patches make it work
+(`patches/0002`–`0004` and `0011`, see BUILDING.md).
 
 On iOS, AAC decodes with Apple's own decoder, through FFmpeg's `aac_at`
 (AudioToolbox), and the iOS builds carry no FFmpeg AAC decoder either (#77).
