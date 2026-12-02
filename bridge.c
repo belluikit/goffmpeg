@@ -1101,6 +1101,7 @@ static int reopen_audio(Decoder *d) {
 }
 
 static int seek_keyframe(Decoder *d, double seconds);
+static int seek_recovered(Decoder *d, double seconds);
 
 int decoder_seek(Decoder *d, double seconds) {
     if (decoder_interrupted(d)) return AVERROR_EXIT;
@@ -1134,7 +1135,10 @@ int decoder_seek(Decoder *d, double seconds) {
     if (ret < 0) ret = av_seek_frame(d->fmt_ctx, -1, ts, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) return ret;
     if (decoder_interrupted(d)) return AVERROR_EXIT;
-    if (!found) skip_seeked(d); // else what is held is from after the seek
+    if (!found) {
+        skip_seeked(d); // else what is held is from after the seek
+        if (!start && (ret = seek_recovered(d, seconds)) < 0) return ret;
+    }
     if (d->v_ctx) avcodec_flush_buffers(d->v_ctx);
     if (d->a_ctx && !(start && reopen_audio(d) == 0)) avcodec_flush_buffers(d->a_ctx);
     // Packets kept for a MediaCodec fallback, or still to send after one, are
@@ -1253,16 +1257,110 @@ static double packet_time(Decoder *d, const AVPacket *pkt, int64_t t) {
     return t * av_q2d(d->fmt_ctx->streams[pkt->stream_index]->time_base);
 }
 
-// skip_drop_video drops the video packets of held, and takes their bytes off.
-// It reports whether there were any.
-static int skip_drop_video(Decoder *d, struct DecoderSkip *held, int64_t *bytes) {
+// What a seek needs of an H.264 picture (#119).
+struct H264Picture {
+    int ref;      // a reference picture, as the decoder counts to a recovery point
+    int recovery; // 0 for an IDR picture, a recovery point SEI's recovery_frame_cnt, else -1
+};
+
+// h264_length_size is how many bytes give each NAL unit's length in the video's
+// packets: 1 to 4 in MP4 and Matroska, whose extradata is an avcC; 0 where start
+// codes separate them, as in MPEG-TS; -1 when the video is not H.264.
+static int h264_length_size(Decoder *d) {
+    const AVCodecParameters *par = d->fmt_ctx->streams[d->v_stream_idx]->codecpar;
+    if (par->codec_id != AV_CODEC_ID_H264) return -1;
+    if (par->extradata_size >= 7 && par->extradata[0] == 1) return (par->extradata[4] & 3) + 1;
+    return 0;
+}
+
+// sei_recovery reads a recovery point's recovery_frame_cnt from nal, an SEI NAL
+// unit of n bytes with its header, or -1 when it has none.
+static int sei_recovery(const uint8_t *nal, int n) {
+    // The payload without its emulation prevention bytes, as far as a buffer
+    // goes: the messages before a recovery point are short.
+    uint8_t b[1024];
+    int m = 0;
+    for (int i = 1, zeros = 0; i < n && m < (int)sizeof(b); i++) {
+        if (zeros >= 2 && nal[i] == 3) {
+            zeros = 0;
+            continue;
+        }
+        zeros = nal[i] ? 0 : zeros + 1;
+        b[m++] = nal[i];
+    }
+    for (int i = 0; i + 1 < m;) {
+        int type = 0, size = 0;
+        while (i < m && b[i] == 0xff) type += b[i++];
+        if (i >= m) break;
+        type += b[i++];
+        while (i < m && b[i] == 0xff) size += b[i++];
+        if (i >= m) break;
+        size += b[i++];
+        if (type == 6) {
+            // recovery_frame_cnt is ue(v): as many bits after a one as there
+            // were zeros before it.
+            int bit = i * 8, end = m * 8, zeros = 0;
+            while (bit < end && !(b[bit >> 3] & (0x80 >> (bit & 7)))) zeros++, bit++;
+            if (bit++ >= end || zeros > 16) return -1;
+            unsigned v = 0;
+            for (int k = 0; k < zeros; k++, bit++) {
+                if (bit >= end) return -1;
+                v = v << 1 | !!(b[bit >> 3] & (0x80 >> (bit & 7)));
+            }
+            return (int)((1u << zeros) - 1 + v);
+        }
+        i += size;
+    }
+    return -1;
+}
+
+// h264_picture reads pkt's NAL units up to its first slice, length_size being
+// h264_length_size's.
+static struct H264Picture h264_picture(const AVPacket *pkt, int length_size) {
+    struct H264Picture pic = {.ref = 0, .recovery = -1};
+    const uint8_t *p = pkt->data, *end = pkt->data + pkt->size;
+    while (p && p < end) {
+        const uint8_t *nal;
+        int n;
+        if (length_size) {
+            if (end - p < length_size) break;
+            uint32_t len = 0;
+            for (int i = 0; i < length_size; i++) len = len << 8 | p[i];
+            p += length_size;
+            if (len > (uint32_t)(end - p)) len = (uint32_t)(end - p);
+            nal = p;
+            n = (int)len;
+            p += len;
+        } else {
+            while (end - p >= 3 && (p[0] || p[1] || p[2] != 1)) p++;
+            if (end - p < 3) break;
+            nal = p += 3;
+            while (end - p >= 3 && (p[0] || p[1] || p[2] != 1)) p++;
+            if (end - p < 3) p = end;
+            n = (int)(p - nal);
+        }
+        if (n < 1) continue;
+        int type = nal[0] & 0x1f;
+        if (type == 6 && pic.recovery < 0) pic.recovery = sei_recovery(nal, n);
+        if (type == 1 || type == 5) {
+            pic.ref = (nal[0] & 0x60) != 0;
+            if (type == 5) pic.recovery = 0;
+            break;
+        }
+    }
+    return pic;
+}
+
+// skip_drop_video drops the video packets of held before its packet at, and
+// takes their bytes off. It reports how many there were.
+static int skip_drop_video(Decoder *d, struct DecoderSkip *held, int at, int64_t *bytes) {
     int kept = 0, dropped = 0;
     for (int i = 0; i < held->n; i++) {
         AVPacket *p = held->pkts[i];
-        if (p->stream_index == d->v_stream_idx) {
+        if (i < at && p->stream_index == d->v_stream_idx) {
             *bytes -= p->size;
             av_packet_free(&p);
-            dropped = 1;
+            dropped++;
         } else {
             held->pkts[kept++] = p;
         }
@@ -1278,13 +1376,28 @@ struct SkipScan {
     int key;                  // the video held starts at a keyframe at or before the position
 };
 
+// A keyframe skip_scan has passed whose pictures are right only from a later
+// one, its recovery point's (#119): at is where it is in what is held, and left
+// how many more reference pictures the decoder needs.
+struct SkipRecovery {
+    int at, left;
+    double shown;
+};
+
+// How many such keyframes skip_scan follows at once. x264's intra refresh
+// recovers about as far on as its next keyframe, so two at a time.
+#define SKIP_RECOVERIES 8
+
 // What skip_scan reads on from: where the decoder was, or a seek, to the start
 // of the file or into its middle, in a format that knows no keyframes.
 enum { SCAN_ON, SCAN_FROM_START, SCAN_FROM_MIDDLE };
 
 // skip_scan reads on to seconds and holds in held what decoding it takes: the
-// video from the last keyframe at or before it, and the audio from
-// SKIP_AUDIO_LEAD before it. Without such a keyframe it holds the video from
+// video from the last keyframe whose pictures are right by then, and the audio
+// from SKIP_AUDIO_LEAD before it. In H.264 a keyframe can be a recovery point,
+// which x264's intra refresh marks as one: its pictures are right only from the
+// one its recovery_frame_cnt counts on to, in reference pictures, about as far
+// on as the next keyframe (#119). The decoder gives none before. Without such a keyframe it holds the video from
 // where it read on from, but none of the middle of a file. The end of the input
 // is no error: decoder_next finds it again, and what it means. On an error
 // nothing is held.
@@ -1292,6 +1405,9 @@ static int skip_scan(Decoder *d, double seconds, int from, struct DecoderSkip *h
     int64_t bytes = 0;
     double v_last = -INFINITY;
     int ret = 0;
+    int length_size = d->v_ctx ? h264_length_size(d) : -1;
+    struct SkipRecovery rec[SKIP_RECOVERIES];
+    int recs = 0;
     for (;;) {
         ret = read_packet(d, d->pkt);
         if (ret == AVERROR_EOF) return 0;
@@ -1320,14 +1436,45 @@ static int skip_scan(Decoder *d, double seconds, int from, struct DecoderSkip *h
             r->from = FFMAX(r->from, seconds - SKIP_AUDIO_LEAD);
             audio = 0;
         }
-        if (video && timed && (d->pkt->flags & AV_PKT_FLAG_KEY) && shown <= seconds && !restart) {
-            if (skip_drop_video(d, held, &bytes) || (from == SCAN_FROM_MIDDLE && !r->key)) {
+        int key = video && timed && (d->pkt->flags & AV_PKT_FLAG_KEY) && shown <= seconds && !restart;
+        if (restart) recs = 0;
+        struct H264Picture pic = {.ref = 0, .recovery = -1};
+        if (video && length_size >= 0 && (key || recs)) pic = h264_picture(d->pkt, length_size);
+        // A keyframe whose recovery point this is, by the position, is where
+        // the video held starts; one whose is after, of no use.
+        if (pic.ref)
+            for (int i = 0; i < recs; i++) rec[i].left--;
+        for (int i = 0; i < recs;) {
+            if (rec[i].left > 0) {
+                i++;
+            } else if (timed && shown <= seconds) {
+                // Those before it are of no use either.
+                int dropped = skip_drop_video(d, held, rec[i].at, &bytes);
+                if (dropped || (from == SCAN_FROM_MIDDLE && !r->key)) {
+                    r->v_dropped = 1;
+                    r->from = FFMAX(r->from, rec[i].shown);
+                }
+                r->key = 1;
+                recs -= i + 1;
+                memmove(rec, rec + i + 1, recs * sizeof(*rec));
+                for (int j = 0; j < recs; j++) rec[j].at -= dropped;
+                i = 0;
+            } else {
+                recs--;
+                memmove(rec + i, rec + i + 1, (recs - i) * sizeof(*rec));
+            }
+        }
+        if (key && pic.recovery > 0) {
+            if (recs < SKIP_RECOVERIES) rec[recs++] = (struct SkipRecovery){held->n, pic.recovery, shown};
+        } else if (key) {
+            if (skip_drop_video(d, held, held->n, &bytes) || (from == SCAN_FROM_MIDDLE && !r->key)) {
                 r->v_dropped = 1;
                 r->from = FFMAX(r->from, shown);
             }
             r->key = 1;
+            recs = 0;
         }
-        if (from == SCAN_FROM_MIDDLE && !r->key) video = 0;
+        if (from == SCAN_FROM_MIDDLE && !r->key && !recs) video = 0;
         if (video || audio) {
             AVPacket *p = av_packet_alloc();
             if (!p) {
@@ -1432,6 +1579,81 @@ static int seek_keyframe(Decoder *d, double seconds) {
     if (d->a_ctx) {
         tb = d->fmt_ctx->streams[d->a_stream_idx]->time_base;
         if (av_seek_frame(d->fmt_ctx, d->a_stream_idx, (int64_t)(seconds / av_q2d(tb)), AVSEEK_FLAG_BACKWARD) >= 0) return 1;
+    }
+    return 0;
+}
+
+// How many times seek_recovered seeks again, each a keyframe further back.
+#define SEEK_RECOVERY_TRIES 8
+
+// seek_recovered looks at the keyframe FFmpeg's seek landed on, in H.264: in
+// MP4 and Matroska the last their index has at or before the position. Where it
+// is a recovery point whose pictures are right only after the position (see
+// skip_scan, #119), it seeks again, to before that keyframe. The packets it
+// reads are held, for decoder_next to decode.
+static int seek_recovered(Decoder *d, double seconds) {
+    if (!d->v_ctx) return 0;
+    int length_size = h264_length_size(d);
+    if (length_size < 0) return 0;
+    struct DecoderSkip *sk = d->skip;
+    AVRational tb = d->fmt_ctx->streams[d->v_stream_idx]->time_base;
+    int64_t last = INT64_MAX; // the keyframe the seek before this landed on
+    for (int tries = 0; tries <= SEEK_RECOVERY_TRIES; tries++) {
+        int64_t key = AV_NOPTS_VALUE, bytes = 0;
+        int left = 0, ret;
+        for (;;) {
+            AVPacket *p = av_packet_alloc();
+            if (!p) return AVERROR(ENOMEM);
+            if ((ret = av_read_frame(d->fmt_ctx, p)) < 0) {
+                av_packet_free(&p);
+                // The end of the input is decoder_next's to find again; one
+                // before the keyframe's recovery point, a reason to go back.
+                if (ret == AVERROR_EOF && key == AV_NOPTS_VALUE) return 0;
+                if (ret == AVERROR_EOF) break;
+                skip_drop(sk);
+                return decoder_interrupted(d) ? AVERROR_EXIT : ret;
+            }
+            int video = p->stream_index == d->v_stream_idx;
+            int64_t pts = p->pts != AV_NOPTS_VALUE ? p->pts : p->dts;
+            int64_t dts = p->dts != AV_NOPTS_VALUE ? p->dts : p->pts;
+            struct H264Picture pic = {.ref = 0, .recovery = -1};
+            if (video) pic = h264_picture(p, length_size);
+            bytes += p->size;
+            if ((ret = skip_hold(sk, p)) < 0) {
+                skip_drop(sk);
+                return ret;
+            }
+            if (!video) {
+                // Video that has ended, or is that far behind, has nothing to
+                // look at.
+                if (bytes >= SKIP_MAX_BYTES) return 0;
+                continue;
+            }
+            if (key == AV_NOPTS_VALUE) {
+                if (pts == AV_NOPTS_VALUE || pic.recovery <= 0) return 0;
+                // No keyframe before the last one: this is as far back as it goes.
+                if (FFMIN(pts, dts) >= last) return 0;
+                key = FFMIN(pts, dts);
+                left = pic.recovery;
+                continue;
+            }
+            if (pic.ref && --left <= 0) {
+                if (pts != AV_NOPTS_VALUE && pts * av_q2d(tb) <= seconds) return 0;
+                break;
+            }
+            // Its recovery point is after the position, as this picture is.
+            if (dts != AV_NOPTS_VALUE && dts * av_q2d(tb) > seconds) break;
+            if (bytes >= SKIP_MAX_BYTES) return 0;
+        }
+        if (tries == SEEK_RECOVERY_TRIES) return 0;
+        skip_drop(sk);
+        last = key;
+        if ((ret = av_seek_frame(d->fmt_ctx, d->v_stream_idx, key - 1, AVSEEK_FLAG_BACKWARD)) < 0) {
+            // As far back as there is: from where the first seek landed.
+            ret = av_seek_frame(d->fmt_ctx, d->v_stream_idx, key, AVSEEK_FLAG_BACKWARD);
+            return ret < 0 ? ret : 0;
+        }
+        if (decoder_interrupted(d)) return AVERROR_EXIT;
     }
     return 0;
 }
