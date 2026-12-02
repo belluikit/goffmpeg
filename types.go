@@ -89,8 +89,9 @@ type IDecoder interface {
 	// past the end is the end. Between two keyframes it holds the packets,
 	// up to 64 MB, and leaves what is past that to be decoded.
 	//
-	// Under CGO_ENABLED=0 it needs a libgoffmpeg that exports decoder_skip;
-	// against an older one it returns ErrSkipUnavailable.
+	// Under CGO_ENABLED=0 it needs a libgoffmpeg that exports decoder_skip
+	// (goffmpeg-libs v0.11.0 or later); against an older one it returns
+	// ErrSkipUnavailable.
 	SkipTo(seconds float64) error
 	// SetAudioChannels rebuilds the resampler to emit n interleaved S16
 	// channels; n <= 0 restores the stream's native layout. Call before
