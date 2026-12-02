@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +68,28 @@ func checkFromTarget(t *testing.T, what string, target float64, got, video []ski
 	}
 }
 
+// skipWhereNoRecoveryStart skips where dec's video decoder gives no picture
+// after a seek to a recovery point that is not an IDR picture (#136):
+// Android's software H.264 decoder, c2.android.avc, on the emulator and on a
+// moto g power 2024 (Android 15), and the emulator's hardware decoder,
+// c2.goldfish.h264, which fails at the first packet. Each decodes the stream
+// from its start and after a seek to its IDR picture; a phone's hardware
+// decoder (the moto's MediaTek) decodes these seeks. Called after the decode
+// from the start, which on the emulator can fall back from one to the other.
+func skipWhereNoRecoveryStart(t *testing.T, dec IDecoder) {
+	t.Helper()
+	if runtime.GOOS != "android" {
+		return
+	}
+	name := dec.(interface{ videoDecoder() string }).videoDecoder()
+	switch {
+	case strings.Contains(name, "c2.android.avc"):
+		t.Skipf("%s gives no picture after a seek to a recovery point (#136)", name)
+	case androidEmulator():
+		t.Skipf("the emulator's H.264 decoder, c2.goldfish.h264 (%s), fails after a seek to a recovery point (#136)", name)
+	}
+}
+
 // pictures decodes on from where dec is, and gives out the pictures up to
 // until.
 func pictures(t *testing.T, dec IDecoder, until float64) (out []skipFrame) {
@@ -97,6 +120,7 @@ func TestSeekToARecoveryPoint(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			dec := openSkipTest(t, path)
 			video := framesOf(restOf(t, dec), MediaTypeVideo)
+			skipWhereNoRecoveryStart(t, dec)
 			base, last := video[0].at, video[len(video)-1].at
 			var targets []float64
 			for at := base + 0.05; at < last; at += 0.13 {
@@ -122,6 +146,7 @@ func TestSkipToARecoveryPoint(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			dec := openSkipTest(t, path)
 			video := framesOf(restOf(t, dec), MediaTypeVideo)
+			skipWhereNoRecoveryStart(t, dec)
 			base, last := video[0].at, video[len(video)-1].at
 			for at := base + 0.05; at < last; at += 0.37 {
 				what := fmt.Sprintf("Seek(0), then SkipTo(%.3f)", at)
