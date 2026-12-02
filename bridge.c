@@ -1171,7 +1171,8 @@ int decoder_seek(Decoder *d, double seconds) {
 
 // seek_keyframe looks for a keyframe from SEEK_BACK seconds before the
 // position, then from four times that, up to SEEK_BACK_MAX: past x264's default
-// of 250 pictures at one a second.
+// of 250 pictures at one a second. Past it only where the video goes on to the
+// position (#130).
 #define SEEK_BACK 2.0
 #define SEEK_BACK_MAX 512.0
 // Audio this far past the position, at a point in the file where the video
@@ -1388,6 +1389,7 @@ struct SkipScan {
     double from;              // nothing before it is held
     int v_dropped, a_dropped; // whether any were dropped
     int key;                  // the video held starts at a keyframe at or before the position
+    int reached;              // the video goes on to the position
 };
 
 // A keyframe skip_scan has passed whose pictures are right only from a later
@@ -1445,6 +1447,7 @@ static int skip_scan(Decoder *d, double seconds, int from, struct DecoderSkip *h
             if (video) v_last = packet_time(d, d->pkt, dts);
             if (d->pkt->pts == AV_NOPTS_VALUE) shown += SEEK_REORDER;
         }
+        if (video && there && !restart) r->reached = 1;
         if (audio && timed && packet_time(d, d->pkt, pts) < seconds - SKIP_AUDIO_LEAD) {
             r->a_dropped = 1;
             r->from = FFMAX(r->from, seconds - SKIP_AUDIO_LEAD);
@@ -1558,8 +1561,12 @@ int decoder_skip(Decoder *d, double seconds) {
 // it tries again from further back, to the start of the file. A seek to the
 // start is to the file's first byte.
 //
-// Where there is none for SEEK_BACK_MAX, the video has ended long before. It
-// then seeks by the audio: by the video, FFmpeg lands near the end of the file.
+// Where there is none for SEEK_BACK_MAX, and the video goes on to the position,
+// the keyframe is further back: in x265's periodic intra refresh, which writes
+// one at the start and none after, or any stream with that few (#130). It goes
+// on looking, to the start of the file, and lands there as Matroska and MP4 do.
+// Where the video does not go on that far, it has ended long before. It then
+// seeks by the audio: by the video, FFmpeg lands near the end of the file.
 //
 // It returns 1 when it has sought, and 0 to leave it to FFmpeg's seek: in
 // another format, and in an input that cannot seek.
@@ -1571,7 +1578,8 @@ static int seek_keyframe(Decoder *d, double seconds) {
 
     AVRational tb = d->fmt_ctx->streams[d->v_stream_idx]->time_base;
     double start = d->fmt_ctx->start_time == AV_NOPTS_VALUE ? 0 : (double)d->fmt_ctx->start_time / AV_TIME_BASE;
-    for (double back = SEEK_BACK; back <= SEEK_BACK_MAX; back *= 4) {
+    int reached = 0;
+    for (double back = SEEK_BACK; back <= SEEK_BACK_MAX || reached; back *= 4) {
         int first = seconds - back <= start || seconds == 0;
         int ret = first ? av_seek_frame(d->fmt_ctx, -1, 0, AVSEEK_FLAG_BYTE)
                         : av_seek_frame(d->fmt_ctx, d->v_stream_idx, (int64_t)((seconds - back) / av_q2d(tb)), AVSEEK_FLAG_BACKWARD);
@@ -1587,6 +1595,7 @@ static int seek_keyframe(Decoder *d, double seconds) {
             skip_take(d->skip, &held, r.from);
             return 1;
         }
+        reached = r.reached;
         skip_drop(&held);
         av_freep(&held.pkts);
     }

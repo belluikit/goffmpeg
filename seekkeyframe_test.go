@@ -214,17 +214,24 @@ func TestSeekToTheStartOfATS(t *testing.T) {
 	}
 }
 
-// Where the video has ended long before the target, a seek lands by the audio.
-// The clip's video ends at 3.6 s, and its audio starts at 601.4 s.
+// Where the video has ended long before the target, a seek lands by the audio,
+// and gives no picture: it does not go back to the video's last keyframe, as
+// it does where the video goes on to the target (#130). The clip's video ends
+// at 3.6 s, and its audio starts at 601.4 s.
 func TestSeekPastTheVideo(t *testing.T) {
 	dec := openSkipTest(t, "testdata/skip/gap.ts")
 	for _, target := range []float64{603, 605, 602} {
 		if err := dec.Seek(target); err != nil {
 			t.Fatalf("Seek(%v): %v", target, err)
 		}
+		pictures := 0
 		f, ok := nextFrame(t, dec)
 		for ok && f.media != MediaTypeAudio {
+			pictures++
 			f, ok = nextFrame(t, dec)
+		}
+		if pictures > 0 {
+			t.Errorf("Seek(%v): %d pictures; want none", target, pictures)
 		}
 		if !ok || f.at > target || f.at < target-1.2 {
 			t.Errorf("Seek(%v): audio from %v (%v); want up to a second before it", target, f.at, ok)
@@ -307,6 +314,43 @@ func TestSeekForwardOnlyTS(t *testing.T) {
 		}
 		if err := dec.Seek(target); err == nil {
 			t.Errorf("Seek(%v) reported no error", target)
+		}
+	}
+}
+
+// Where the last keyframe is further back than seek_keyframe looks at first,
+// and the video goes on to the target, a seek lands on that keyframe, as one
+// in Matroska and MP4 does (#130). It used to take the video for ended and seek
+// by the audio, and gave no picture. The clip's only keyframe is its first
+// picture, at 1.4 s, of one a second to 620.4 s; its audio is over its first 3 s
+// and its last 40 s.
+func TestSeekToAKeyframeFarBack(t *testing.T) {
+	dec := openSkipTest(t, "testdata/skip/onekey.ts")
+	ref := restOf(t, dec)
+	video, audio := framesOf(ref, MediaTypeVideo), framesOf(ref, MediaTypeAudio)
+	if len(video) != 620 || len(audio) == 0 {
+		t.Fatalf("%d pictures and %d audio frames from the start; want 620 and some", len(video), len(audio))
+	}
+	for _, target := range []float64{600, 515, 530.5, 10, 590} {
+		if err := dec.Seek(target); err != nil {
+			t.Fatalf("Seek(%v): %v", target, err)
+		}
+		got := restOf(t, dec)
+		gotVideo, gotAudio := framesOf(got, MediaTypeVideo), framesOf(got, MediaTypeAudio)
+		if len(gotVideo) != len(video) {
+			t.Errorf("Seek(%v): %d pictures; want the %d from the keyframe", target, len(gotVideo), len(video))
+		} else if !gotVideo[0].same(video[0]) || !gotVideo[len(gotVideo)-1].same(video[len(video)-1]) {
+			t.Errorf("Seek(%v): pictures from %v to %v; want them as from the start", target, gotVideo[0].at, gotVideo[len(gotVideo)-1].at)
+		}
+		// The audio has a gap, from 4.6 s to 581.3 s: one in it comes after.
+		next := 0
+		for next < len(audio) && audio[next].at < target-1.2 {
+			next++
+		}
+		if len(gotAudio) == 0 {
+			t.Errorf("Seek(%v): no audio", target)
+		} else if first := gotAudio[0].at; first > max(target, audio[next].at)+1e-3 || first < target-1.2 {
+			t.Errorf("Seek(%v): audio from %.3f; want up to a second before it, or the next, at %.3f", target, first, audio[next].at)
 		}
 	}
 }
