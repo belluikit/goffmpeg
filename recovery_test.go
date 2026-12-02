@@ -3,9 +3,14 @@
 package goffmpeg
 
 import (
+	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"os/exec"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +72,28 @@ func checkFromTarget(t *testing.T, what string, target float64, got, video []ski
 	}
 }
 
+// skipWhereNoRecoveryStart skips where dec's video decoder gives no picture
+// after a seek to a recovery point that is not an IDR picture (#136):
+// Android's software H.264 decoder, c2.android.avc, on the emulator and on a
+// moto g power 2024 (Android 15), and the emulator's hardware decoder,
+// c2.goldfish.h264, which fails at the first packet. Each decodes the stream
+// from its start and after a seek to its IDR picture; a phone's hardware
+// decoder (the moto's MediaTek) decodes these seeks. Called after the decode
+// from the start, which on the emulator can fall back from one to the other.
+func skipWhereNoRecoveryStart(t *testing.T, dec IDecoder) {
+	t.Helper()
+	if runtime.GOOS != "android" {
+		return
+	}
+	name := dec.(interface{ videoDecoder() string }).videoDecoder()
+	switch {
+	case strings.Contains(name, "c2.android.avc"):
+		t.Skipf("%s gives no picture after a seek to a recovery point (#136)", name)
+	case androidEmulator():
+		t.Skipf("the emulator's H.264 decoder, c2.goldfish.h264 (%s), fails after a seek to a recovery point (#136)", name)
+	}
+}
+
 // pictures decodes on from where dec is, and gives out the pictures up to
 // until.
 func pictures(t *testing.T, dec IDecoder, until float64) (out []skipFrame) {
@@ -97,6 +124,7 @@ func TestSeekToARecoveryPoint(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			dec := openSkipTest(t, path)
 			video := framesOf(restOf(t, dec), MediaTypeVideo)
+			skipWhereNoRecoveryStart(t, dec)
 			base, last := video[0].at, video[len(video)-1].at
 			var targets []float64
 			for at := base + 0.05; at < last; at += 0.13 {
@@ -122,6 +150,7 @@ func TestSkipToARecoveryPoint(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			dec := openSkipTest(t, path)
 			video := framesOf(restOf(t, dec), MediaTypeVideo)
+			skipWhereNoRecoveryStart(t, dec)
 			base, last := video[0].at, video[len(video)-1].at
 			for at := base + 0.05; at < last; at += 0.37 {
 				what := fmt.Sprintf("Seek(0), then SkipTo(%.3f)", at)
@@ -147,4 +176,111 @@ func TestRecoveryPointShowingEveryPicture(t *testing.T) {
 	t.Setenv("GOFFMPEG_TEST_SHOW_ALL", "1")
 	t.Run("Seek", TestSeekToARecoveryPoint)
 	t.Run("SkipTo", TestSkipToARecoveryPoint)
+}
+
+// The bridge's warning when MediaCodec stops giving pictures (hw_quiet), and
+// what the child checking it is told: where to seek, or "none".
+const (
+	quietWarning  = "has given no picture from the last 64 packets"
+	quietChildEnv = "GOFFMPEG_QUIET_CHILD"
+	quietClipEnv  = "GOFFMPEG_QUIET_CHILD_CLIP"
+)
+
+// TestQuietDecoderChild is the child of TestQuietDecoderIsLogged: it decodes
+// ir96x32.mkv, or the clip quietClipEnv names, to the end, after a seek or
+// from the start, and prints the pictures it got and the video decoder. FFmpeg logs from C to file descriptor
+// 2, which only a parent process can read (log_test.go).
+func TestQuietDecoderChild(t *testing.T) {
+	seek := os.Getenv(quietChildEnv)
+	if seek == "" {
+		t.Skip("run by TestQuietDecoderIsLogged")
+	}
+	if err := SetLogLevel(LogWarning); err != nil {
+		t.Fatal(err)
+	}
+	defer SetLogLevel(LogError)
+	clip := "testdata/skip/ir96x32.mkv"
+	if c := os.Getenv(quietClipEnv); c != "" {
+		clip = c
+	}
+	dec := openSkipTest(t, clip)
+	if seek != "none" {
+		at, err := strconv.ParseFloat(seek, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dec.Seek(at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	video := len(framesOf(restOf(t, dec), MediaTypeVideo))
+	fmt.Printf("QUIETCHILD pictures=%d decoder=%q\n", video, dec.(interface{ videoDecoder() string }).videoDecoder())
+}
+
+// A MediaCodec that stops giving pictures is logged, and the video ends with
+// no error, by the owner's decision (#136). Android's software H.264 decoder
+// gives no picture after a seek to a recovery point that is not an IDR
+// picture: in ir96x32.mkv, after a seek to 3 s, none in the 102 packets to
+// the end (measured on a moto g power 2024). Decoded from the start it gives
+// every picture, and nothing is logged. On a Mac, VideoToolbox's frames do not
+// reset the count, so it must not count: nothing is logged in ir.mkv's 120
+// pictures, which VideoToolbox decodes (it does not take ir96x32.mkv).
+func TestQuietDecoderIsLogged(t *testing.T) {
+	needVideo(t)
+	run := func(seek string, env ...string) (pictures int, decoder string, warnings int) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestQuietDecoderChild$", "-test.count=1", "-test.v")
+		cmd.Env = append(append(os.Environ(), quietChildEnv+"="+seek), env...)
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("child seeking to %s: %v\n%s", seek, err, out.String())
+		}
+		for _, line := range strings.Split(out.String(), "\n") {
+			if strings.Contains(line, quietWarning) {
+				warnings++
+			}
+			if r, ok := strings.CutPrefix(line, "QUIETCHILD "); ok {
+				if _, err := fmt.Sscanf(r, "pictures=%d decoder=%q", &pictures, &decoder); err != nil {
+					t.Fatalf("child printed %q: %v", line, err)
+				}
+				return pictures, decoder, warnings
+			}
+		}
+		if strings.Contains(out.String(), "--- SKIP") {
+			t.Skipf("child skipped:\n%s", out.String())
+		}
+		t.Fatalf("child seeking to %s printed no result:\n%s", seek, out.String())
+		return 0, "", 0
+	}
+	if runtime.GOOS == "darwin" {
+		pictures, decoder, warnings := run("none", "GOFFMPEG_HWDECODE=force", quietClipEnv+"=testdata/skip/ir.mkv")
+		t.Logf("from the start: %d pictures from %s, %d warnings", pictures, decoder, warnings)
+		if !strings.Contains(decoder, "videotoolbox") {
+			t.Skipf("decoded with %s, not VideoToolbox", decoder)
+		}
+		if pictures != 120 || warnings != 0 {
+			t.Errorf("from the start: %d pictures and %d warnings; want 120 and none", pictures, warnings)
+		}
+		return
+	}
+	if runtime.GOOS != "android" {
+		t.Skip("MediaCodec is Android's, and VideoToolbox is checked on macOS")
+	}
+	pictures, decoder, warnings := run("none")
+	t.Logf("from the start: %d pictures from %s, %d warnings", pictures, decoder, warnings)
+	if !strings.Contains(decoder, "c2.android.avc") {
+		t.Skipf("decoded with %s, not Android's software H.264 decoder", decoder)
+	}
+	if pictures != 120 || warnings != 0 {
+		t.Errorf("from the start: %d pictures and %d warnings; want 120 and none", pictures, warnings)
+	}
+	pictures, decoder, warnings = run("3")
+	t.Logf("after Seek(3): %d pictures from %s, %d warnings", pictures, decoder, warnings)
+	if pictures != 0 {
+		t.Fatalf("after Seek(3): %d pictures; %s now starts at a recovery point, and the recovery-point tests need not skip it (skipWhereNoRecoveryStart)", pictures, decoder)
+	}
+	if warnings != 1 {
+		t.Errorf("after Seek(3): %q logged %d times, want once", quietWarning, warnings)
+	}
 }

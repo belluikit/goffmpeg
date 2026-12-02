@@ -275,6 +275,9 @@ struct DecoderHW {
     // that fallback, the kept packets are being sent to it (hw_replay).
     int android_fallback;
     int replaying;
+    // MediaCodec: the video packets sent since its last frame, for hw_quiet
+    // (#136).
+    int since_frame;
 };
 
 // hw_mode reads GOFFMPEG_HWDECODE: 0 software only, 1 the hardware where the
@@ -661,6 +664,23 @@ static int hw_refused(Decoder *d) {
     return hw_fallback(d) == 0;
 }
 
+// hw_quiet logs a MediaCodec that gives no frame for HW_PENDING_MAX packets in
+// a row. Android's software H.264 decoder, c2.android.avc, does that after a
+// seek to a recovery point that is not an IDR picture: it gives no picture
+// from there, and the video ends with no error (#136, measured on the
+// emulator and a moto g power 2024). The caller is not told, by the owner's
+// decision (2026-12-02); the log says why the video stopped. Before the first
+// frame hw_silent acts at the same count. The moto's hardware decoder went at
+// most 7 packets without a picture on the same clips. Only MediaCodec frames
+// reset the count (receive_video), so only MediaCodec counts.
+static void hw_quiet(Decoder *d) {
+    struct DecoderHW *hw = d->hw;
+    if (!hw || hw->kind != HW_MEDIACODEC) return;
+    if (++hw->since_frame == HW_PENDING_MAX)
+        av_log(d->v_ctx, AV_LOG_WARNING, "goffmpeg: %s has given no picture from the last %d packets\n",
+               hw->label[0] ? hw->label : d->v_ctx->codec->name, HW_PENDING_MAX);
+}
+
 // hw_replay moves the next kept packet into pkt, for decoder_next to send in
 // place of a read. It returns 1 when it did, 0 when none is left.
 static int hw_replay(Decoder *d, AVPacket *pkt) {
@@ -734,6 +754,7 @@ static int receive_video(Decoder *d) {
         d->v_frame->color_primaries = par->color_primaries;
         d->v_frame->color_trc = par->color_trc;
     }
+    if (ret == 1 && hw) hw->since_frame = 0;
     if (hw && hw->kind == HW_MEDIACODEC && !hw->confirmed) {
         if (ret == 1) {
             hw->confirmed = 1;
@@ -760,6 +781,7 @@ static int receive_video(Decoder *d) {
 static void hw_free(Decoder *d) { (void)d; }
 static void hw_seeked(Decoder *d) { (void)d; }
 static void hw_keep(Decoder *d, const AVPacket *pkt) { (void)d; (void)pkt; }
+static void hw_quiet(Decoder *d) { (void)d; }
 static int hw_refused(Decoder *d) { (void)d; return 0; }
 static int hw_no_fallback_failed(Decoder *d) { (void)d; return 0; }
 static int hw_replay(Decoder *d, AVPacket *pkt) { (void)d; (void)pkt; return 0; }
@@ -1880,7 +1902,10 @@ int decoder_next(Decoder *d) {
         AVCodecContext *ctx = NULL;
         if (d->v_frame && d->pkt->stream_index == d->v_stream_idx) ctx = d->v_ctx;
         if (d->a_frame && d->pkt->stream_index == d->a_stream_idx) ctx = d->a_ctx;
-        if (ctx && ctx == d->v_ctx) hw_keep(d, d->pkt);
+        if (ctx && ctx == d->v_ctx) {
+            hw_keep(d, d->pkt);
+            hw_quiet(d);
+        }
         ret = ctx ? avcodec_send_packet(ctx, d->pkt) : 0;
         av_packet_unref(d->pkt);
         if (ctx && ctx == d->a_ctx && d->a_unanswered >= 0) {

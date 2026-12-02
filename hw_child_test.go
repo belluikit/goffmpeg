@@ -25,19 +25,6 @@ func onVM() bool {
 	return err == nil && strings.TrimSpace(string(out)) == "1"
 }
 
-// androidEmulator reports Android's emulator. Its hardware H.264 decoder,
-// c2.goldfish.h264.decoder, takes 15 packets and then stalls, so the bridge
-// falls back to c2.android.avc.decoder, which decodes every picture (#132).
-// Measured on sdk_gphone64_arm64, API 34. A phone's hardware decodes the same
-// clips.
-func androidEmulator() bool {
-	if runtime.GOOS != "android" {
-		return false
-	}
-	out, err := exec.Command("getprop", "ro.kernel.qemu").Output()
-	return err == nil && strings.TrimSpace(string(out)) == "1"
-}
-
 // The hardware decode path (#65), checked in a child process so it runs under
 // purego too (#74). The bridge reads GOFFMPEG_HWDECODE with getenv, and under
 // purego os.Setenv does not reach the C library's environment, which is why
