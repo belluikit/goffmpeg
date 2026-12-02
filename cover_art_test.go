@@ -64,6 +64,7 @@ func TestCoverArtIsNotVideo(t *testing.T) {
 // pictures from the stream choice must not hide real video. The fixture is a
 // 32x24 MPEG-4 video of 10 frames plus a 64x64 cover.
 func TestCoverArtBesideVideo(t *testing.T) {
+	needVideo(t)
 	const path = "testdata/sample_video_cover.mp4"
 	if _, err := os.Stat(path); err != nil {
 		t.Skipf("video-and-cover fixture unavailable: %v", err)

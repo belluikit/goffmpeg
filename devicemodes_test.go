@@ -233,6 +233,7 @@ func TestListDeviceModesUnknownFormat(t *testing.T) {
 // cannot catch it. v4l2 and dshow do report EINVAL, and the local development
 // loop covers macOS.
 func TestDeviceModesRoundTrip(t *testing.T) {
+	needAVDevice(t)
 	format, url := captureTarget(t)
 
 	modes, err := ListDeviceModes(format, url)
@@ -312,6 +313,7 @@ func TestDeviceModesRoundTrip(t *testing.T) {
 // a path, so a node that does not exist is unambiguous; avfoundation's
 // positional selector and dshow's names have no equivalent.
 func TestListDeviceModesNoSuchDevice(t *testing.T) {
+	needAVDevice(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("needs a device selector that is definitely absent; v4l2-only")
 	}

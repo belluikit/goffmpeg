@@ -1,11 +1,12 @@
-//go:build !goffmpeg_novideo
+//go:build !cgo || !goffmpeg_novideo
 
 package goffmpeg
 
 import "testing"
 
 // testCodecSet is the codec set this test build links (#41): a build without
-// goffmpeg_novideo links the media set. novideo_test.go says "audio".
+// goffmpeg_novideo links the media set, and so does a purego build, which
+// ignores the tag. novideo_test.go says "audio".
 const testCodecSet = "media"
 
 // A build that decodes every stream of a file reports no MissingDecoder: the

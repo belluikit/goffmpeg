@@ -133,6 +133,7 @@ func TestListInputSourcesUnknownFormat(t *testing.T) {
 // implements no get_device_list callback, so enumeration is unsupported rather
 // than empty. Callers must keep selecting macOS cameras positionally ("0").
 func TestListInputSourcesAVFoundation(t *testing.T) {
+	needAVDevice(t)
 	if runtime.GOOS != "darwin" {
 		t.Skip("avfoundation is macOS-only")
 	}
@@ -153,6 +154,7 @@ func TestListInputSourcesAVFoundation(t *testing.T) {
 // Whether a camera will open is machine state — busy, switched off, wedged
 // passthrough — so failing to open any of them logs the reasons and skips.
 func TestListInputSourcesV4L2(t *testing.T) {
+	needAVDevice(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("v4l2 is Linux-only")
 	}
@@ -224,6 +226,7 @@ func TestListInputSourcesV4L2(t *testing.T) {
 // Same split as the v4l2 test: enumeration is asserted, openability is
 // best-effort and skips with the reasons logged.
 func TestListInputSourcesDShow(t *testing.T) {
+	needAVDevice(t)
 	if runtime.GOOS != "windows" {
 		t.Skip("dshow is Windows-only")
 	}

@@ -135,6 +135,7 @@ func TestErrAgainIsDistinctFromEndOfStream(t *testing.T) {
 // where the bug bit. It skips rather than fails without a camera, on the same
 // reasoning as TestOpenDeviceV4L2: whether a camera opens is machine state.
 func TestCaptureSurvivesEmptyReads(t *testing.T) {
+	needAVDevice(t)
 	format, url := captureTarget(t)
 
 	dec, opts, err := openCapture(t, format, url)

@@ -89,6 +89,7 @@ func packed(img *image.YCbCr) []byte {
 // (H.264 decoding is bit-exact, so the hash does not depend on the FFmpeg
 // that made it.) The padding past each row is left alone.
 func TestGetYCbCrMatchesFFmpeg(t *testing.T) {
+	needVideo(t)
 	img, info, err := firstYCbCr(t, "testdata/sample.mp4")
 	if err != nil {
 		t.Fatalf("GetYCbCr: %v", err)
@@ -109,6 +110,7 @@ func TestGetYCbCrMatchesFFmpeg(t *testing.T) {
 // The matrix and range come from the stream when it states them, and are
 // guessed from the height when it does not.
 func TestGetYCbCrColorInfo(t *testing.T) {
+	needVideo(t)
 	for _, tc := range []struct {
 		path string
 		want YCbCrInfo
@@ -133,6 +135,7 @@ func TestGetYCbCrColorInfo(t *testing.T) {
 // stream gives no frame to refuse: it ends in ErrNoDecoder (decision A), or
 // the device decodes it to 4:2:0 itself, as the Pixel 9a's does.
 func TestGetYCbCrRefusesOtherFormats(t *testing.T) {
+	needVideo(t)
 	_, _, err := firstYCbCr(t, "testdata/yuv/yuv444.mp4")
 	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
 		if err == nil || errors.Is(err, ErrNoDecoder) {
@@ -152,6 +155,7 @@ func TestGetYCbCrRefusesOtherFormats(t *testing.T) {
 // are refused with ErrFrameSize, and nothing is written into the buffer sized
 // for the old one.
 func TestGetYCbCrRefusesAFrameOfAnotherSize(t *testing.T) {
+	needVideo(t)
 	const path = "testdata/yuv/size_change.ts"
 	if _, err := os.Stat(path); err != nil {
 		t.Skipf("test media unavailable: %v", err)

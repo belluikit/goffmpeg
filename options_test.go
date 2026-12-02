@@ -53,6 +53,7 @@ func TestOpenWithOptionsApplied(t *testing.T) {
 // for a protocol that is not in play must be ignored, not rejected. Handing a
 // local path the reconnect/timeout set intended for http has to keep working.
 func TestOpenWithOptionsIgnoresInapplicable(t *testing.T) {
+	needVideo(t)
 	const netOpts = "rw_timeout=5000000,reconnect=1,reconnect_streamed=1," +
 		"reconnect_delay_max=5,user_agent=goffmpeg-test,http_persistent=1"
 
