@@ -14,6 +14,7 @@ import (
 // GetRGBA, not nil, and leaves the buffer as it was (#63). Untagged, so it runs
 // on the cgo and purego backends alike.
 func TestGetRGBAFrameSizeChanged(t *testing.T) {
+	needVideo(t)
 	dec, err := Open("testdata/sample_size_change.ts")
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +65,7 @@ func TestGetRGBAFrameSizeChanged(t *testing.T) {
 // A buffer that does not match VideoInfo is refused before the bridge writes
 // into it: the bridge writes VideoInfo's rows packed, whatever the image says.
 func TestGetRGBARefusesMismatchedBuffer(t *testing.T) {
+	needVideo(t)
 	dec, err := Open("testdata/sample.mp4")
 	if err != nil {
 		t.Fatal(err)

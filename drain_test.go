@@ -46,6 +46,7 @@ func decodeAll(t *testing.T, dec IDecoder) (frames, audioBytes int) {
 // counts are reference ffmpeg's: ffprobe -count_frames for video, and the
 // bytes of `ffmpeg -f s16le` for audio. Untagged, so purego runs it too.
 func TestNextYieldsEveryFrame(t *testing.T) {
+	needVideo(t)
 	cases := []struct {
 		path       string
 		frames     int
@@ -80,6 +81,7 @@ func TestNextYieldsEveryFrame(t *testing.T) {
 // TestSeekAfterDrain checks that a decoder drained at the end of the input
 // decodes again after Seek: draining leaves it refusing input until flushed.
 func TestSeekAfterDrain(t *testing.T) {
+	needVideo(t)
 	const path = "testdata/sample.mp4"
 	if _, err := os.Stat(path); err != nil {
 		t.Skipf("sample media unavailable: %v", err)

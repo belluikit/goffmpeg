@@ -13,6 +13,7 @@ import (
 // unnoticed, because Open then fails with "library not loaded" and a test that
 // only asserts "opening a bad path errors" still passes.
 func TestDecodeSmoke(t *testing.T) {
+	needVideo(t)
 	const path = "testdata/sample.mp4"
 	if _, err := os.Stat(path); err != nil {
 		t.Skipf("sample media unavailable: %v", err)

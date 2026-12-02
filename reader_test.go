@@ -35,6 +35,7 @@ func openSample(t *testing.T) *os.File {
 // TestOpenReaderSeekable checks that a seekable reader yields the same stream
 // properties as opening the identical file by path.
 func TestOpenReaderSeekable(t *testing.T) {
+	needVideo(t)
 	byPath, err := Open(sampleMedia)
 	if err != nil {
 		t.Skipf("sample media unavailable: %v", err)
@@ -67,6 +68,7 @@ func TestOpenReaderSeekable(t *testing.T) {
 // TestOpenReaderDecodesFrames drives the full decode loop through custom IO and
 // confirms real pixels and PCM come out the other side.
 func TestOpenReaderDecodesFrames(t *testing.T) {
+	needVideo(t)
 	dec, err := OpenReader(openSample(t))
 	if err != nil {
 		t.Fatalf("OpenReader: %v", err)
@@ -115,6 +117,7 @@ func TestOpenReaderDecodesFrames(t *testing.T) {
 
 // TestOpenReaderSeek verifies the AVIO seek callback repositions the stream.
 func TestOpenReaderSeek(t *testing.T) {
+	needVideo(t)
 	dec, err := OpenReader(openSample(t))
 	if err != nil {
 		t.Fatalf("OpenReader: %v", err)
@@ -145,6 +148,7 @@ func TestOpenReaderSeek(t *testing.T) {
 // uses the +faststart fixture, whose moov atom sits ahead of the media data —
 // the layout progressive download and HTTP streaming rely on.
 func TestOpenReaderNonSeekable(t *testing.T) {
+	needVideo(t)
 	data, err := os.ReadFile(streamMedia)
 	if err != nil {
 		t.Skipf("stream fixture unavailable: %v", err)

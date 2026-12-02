@@ -76,10 +76,12 @@ jobs:
         run: go test -race -count=1 ./...
 
       # The audio-only build (goffmpeg_novideo), which links the audio codec
-      # set (#41): MP3 and WAV, no video, no libswscale. Only its own tests and
-      # the codec-set tests run under the tag; the rest expect video.
+      # set (#41): MP3 and WAV, no video, no libswscale, no libavdevice. The
+      # whole suite runs under the tag; a test that needs video or a device
+      # skips itself there (needVideo, needAVDevice), so a new test is checked
+      # in this build too (#128).
       - name: Test (cgo, audio only)
-        run: go test -count=1 -tags goffmpeg_novideo -run 'NoVideo|AudioSet|TestBuiltCodecsAreTheSet|TestNoDecoderForADPCM|TestCodecSetPlaysWAV|TestAAC|TestLinksSharedFFmpeg' .
+        run: go test -count=1 -tags goffmpeg_novideo .
 
       # purego dlopens libgoffmpeg rather than linking it, and a fresh checkout
       # has no dist/ (it is gitignored). Stage the shared library out of the
@@ -307,7 +309,7 @@ jobs:
           unset CGO_CFLAGS CGO_LDFLAGS
           go test -race -count=1 ./...
           go test -count=1 -v -run 'TestLinksSharedFFmpeg|TestVideoImportsSwscale' .
-          go test -count=1 -v -tags goffmpeg_novideo -run 'NoVideo|AudioSet|TestBuiltCodecsAreTheSet|TestNoDecoderForADPCM|TestCodecSetPlaysWAV|TestAAC|TestLinksSharedFFmpeg' .
+          go test -count=1 -v -tags goffmpeg_novideo .
           CGO_ENABLED=0 go test -count=1 ./...
 
       - name: Restore go.mod
@@ -500,7 +502,7 @@ jobs:
           scripts/linux-floor.sh '
             go test -race -count=1 ./...
             go test -count=1 -v -run "TestLinksSharedFFmpeg|TestVideoImportsSwscale" .
-            go test -count=1 -v -tags goffmpeg_novideo -run "NoVideo|AudioSet|TestBuiltCodecsAreTheSet|TestNoDecoderForADPCM|TestCodecSetPlaysWAV|TestAAC|TestLinksSharedFFmpeg" .'
+            go test -count=1 -v -tags goffmpeg_novideo .'
 
       - name: Restore go.mod
         if: always() && matrix.target == 'linux_amd64'
@@ -673,7 +675,7 @@ jobs:
           CGO_ENABLED: "1"
           CC: ${{ matrix.cc }}
           GOFLAGS: -mod=mod
-        run: go test -count=1 -v -tags goffmpeg_novideo -run "NoVideo|AudioSet|TestBuiltCodecsAreTheSet|TestNoDecoderForADPCM|TestCodecSetPlaysWAV|TestAAC|TestLinksSharedFFmpeg" .
+        run: go test -count=1 -v -tags goffmpeg_novideo .
 
       - name: Test (purego)
         shell: cmd
@@ -767,7 +769,7 @@ jobs:
           scripts/linux-floor.sh '
             go test -race -count=1 ./...
             go test -count=1 -v -run "TestLinksSharedFFmpeg|TestVideoImportsSwscale" .
-            go test -count=1 -v -tags goffmpeg_novideo -run "NoVideo|AudioSet|TestBuiltCodecsAreTheSet|TestNoDecoderForADPCM|TestCodecSetPlaysWAV|TestAAC|TestLinksSharedFFmpeg" .'
+            go test -count=1 -v -tags goffmpeg_novideo .'
 
       - name: Test (purego)
         run: scripts/linux-floor.sh 'CGO_ENABLED=0 go test -count=1 ./...'

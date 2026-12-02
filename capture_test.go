@@ -56,6 +56,7 @@ func reopenVerdict(t *testing.T, format string, args ...any) {
 // every later one on the same node must too, and a failure there is the bug
 // rather than the weather.
 func TestOpenDeviceV4L2Reopen(t *testing.T) {
+	needAVDevice(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("v4l2 is Linux-only")
 	}
@@ -132,6 +133,7 @@ func TestOpenDeviceV4L2Reopen(t *testing.T) {
 // openWithin rather than a bare OpenDevice: a v4l2 node can block forever
 // instead of failing, and a hang here takes the whole suite down with it.
 func TestOpenDeviceV4L2(t *testing.T) {
+	needAVDevice(t)
 	if runtime.GOOS != "linux" {
 		t.Skip("v4l2 is Linux-only")
 	}

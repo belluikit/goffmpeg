@@ -13,6 +13,7 @@ import (
 // /dev/videoN or avfoundation's "0" there is no positional form — the url is
 // always video=<name>. Names vary per machine, hence the candidate list.
 func TestOpenDeviceDShow(t *testing.T) {
+	needAVDevice(t)
 	if runtime.GOOS != "windows" {
 		t.Skip("dshow is Windows-only")
 	}
