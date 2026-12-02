@@ -2124,7 +2124,12 @@ int decoder_log_get_level(void) { return av_log_get_level(); }
 
 void decoder_close(Decoder *d) {
 #ifndef GOFFMPEG_NO_VIDEO
-    if (d->sws_ctx) sws_freeContext(d->sws_ctx);
+    // sws_freeContext, unlike the frees below, leaves the pointer behind; a
+    // second decoder_close would free it again (#141).
+    if (d->sws_ctx) {
+        sws_freeContext(d->sws_ctx);
+        d->sws_ctx = NULL;
+    }
 #endif
     if (d->swr_ctx) swr_free(&d->swr_ctx);
     if (d->v_frame) av_frame_free(&d->v_frame);
