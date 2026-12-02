@@ -74,7 +74,8 @@ type IDecoder interface {
 	// even one stamped before 0 (an MP4's AAC priming), with a fresh audio
 	// decoder, so what follows is what the open decoded, sample for sample
 	// (#108, #109). On Android and iOS, whose AAC decoders are the platform's,
-	// those are flushed instead, and that is not measured.
+	// those are opened again too (#140); that was measured on Android, not on
+	// iOS.
 	Seek(seconds float64) error
 	// SkipTo reads on to the given position in seconds without decoding, for
 	// an input Seek does not work in: one that is only read forward, such as
