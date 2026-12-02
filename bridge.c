@@ -726,7 +726,10 @@ static int receive_video(Decoder *d) {
     if (hw && hw->kind == HW_MEDIACODEC && !hw->confirmed) {
         if (ret == 1) {
             hw->confirmed = 1;
-            hw_drop_pending(hw);
+            // Android's software decoder can give its first picture before
+            // the kept packets have all been sent again: the rest still go
+            // to it, and hw_replay drops them after the last.
+            if (!hw->replaying) hw_drop_pending(hw);
         } else if ((ret < 0 && ret != AVERROR_EOF) || (!hw->replaying && hw_silent(hw, ret))) {
             // While the kept packets are replayed to Android's software
             // decoder, npending counts them, not packets it has failed on.
@@ -1803,6 +1806,9 @@ int decoder_next(Decoder *d) {
             // Android's software decoder refusing a replayed packet has
             // nothing behind it either (#77).
             if (sent < 0 && sent != AVERROR(EAGAIN) && hw_no_fallback_failed(d)) return GOFFMPEG_NO_VIDEO_FRAME;
+            // A replayed packet the software decoder rejects as invalid data
+            // is dropped, as one read is (#124).
+            sent = rejected(d, d->v_ctx, sent);
             if (sent < 0) return sent;
             continue;
         }
