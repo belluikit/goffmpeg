@@ -535,6 +535,10 @@ func (d *puregoDecoder) Interrupt() {
 
 func (d *puregoDecoder) Close() {
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
 	d.closed = true
 	d.mu.Unlock()
 	decoder_close(&d.d)

@@ -276,15 +276,25 @@ func (d *cgoDecoder) Interrupt() {
 
 func (d *cgoDecoder) Close() {
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
 	d.closed = true
 	d.mu.Unlock()
-	C.decoder_close(&d.d)
+	cDecoderClose(d)
 	// Drop the reader from the registry only after the C side has torn down
 	// its AVIOContext, so no in-flight callback can miss it.
 	if d.handle != 0 {
 		unregisterReader(d.handle)
 		d.handle = 0
 	}
+}
+
+// cDecoderClose is decoder_close for d, without Close's guard; a test calls it
+// to hold bridge.c to closing twice safely.
+func cDecoderClose(d *cgoDecoder) {
+	C.decoder_close(&d.d)
 }
 
 func (d *cgoDecoder) Duration() float64 {

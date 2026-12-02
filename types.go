@@ -149,6 +149,7 @@ type IDecoder interface {
 	// decoder_interrupt (goffmpeg-libs v0.3.4 or later); against an older one
 	// it does nothing, and the blocked call finishes as it would have.
 	Interrupt()
+	// Close frees the decoder. Calling it again does nothing.
 	Close()
 }
 
