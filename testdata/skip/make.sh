@@ -34,3 +34,8 @@ ffmpeg -v error -y -i ir.ts -c copy -bitexact ir.mp4
 ffmpeg -v error -y -f lavfi -i testsrc2=s=64x48:r=1:d=620 -itsoffset 580 -f lavfi -i sine=frequency=440:sample_rate=8000:duration=40 \
 	-c:v libx264 -crf 40 -g 100000 -keyint_min 100000 -sc_threshold 0 -bf 0 -pix_fmt yuv420p -c:a aac -ac 1 -b:a 8k \
 	-pat_period 1000 -sdt_period 1000 -bitexact onekey.ts
+
+# For #136: ir's intra refresh at 96x32, without audio. Under 64 px on a side,
+# Android decodes it with c2.android.avc, which gives no picture after a seek
+# to one of its recovery points.
+ffmpeg -v error -y -f lavfi -i testsrc2=s=96x32:r=10:d=12 -c:v libx264 -crf 35 -bf 2 -x264-params intra-refresh=1:keyint=12 -pix_fmt yuv420p -bitexact ir96x32.mkv
