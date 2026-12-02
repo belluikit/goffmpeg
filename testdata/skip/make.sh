@@ -27,3 +27,10 @@ ffmpeg -v error -y -f lavfi -i testsrc2=s=160x120:r=10:d=2 -itsoffset 600 -f lav
 ffmpeg -v error -y $video $audio -c:v libx264 -crf 35 -bf 2 -x264-params intra-refresh=1:keyint=12 -pix_fmt yuv420p -c:a aac -b:a 32k -bitexact ir.ts
 ffmpeg -v error -y -i ir.ts -c copy -bitexact ir.mkv
 ffmpeg -v error -y -i ir.ts -c copy -bitexact ir.mp4
+
+# For #130: an MPEG-TS whose only keyframe is its first picture, at 1.4 s, one
+# picture a second for 620 s, with audio over its last 40 s. The tables are
+# written rarely, to keep it small.
+ffmpeg -v error -y -f lavfi -i testsrc2=s=64x48:r=1:d=620 -itsoffset 580 -f lavfi -i sine=frequency=440:sample_rate=8000:duration=40 \
+	-c:v libx264 -crf 40 -g 100000 -keyint_min 100000 -sc_threshold 0 -bf 0 -pix_fmt yuv420p -c:a aac -ac 1 -b:a 8k \
+	-pat_period 1000 -sdt_period 1000 -bitexact onekey.ts
