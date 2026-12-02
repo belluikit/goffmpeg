@@ -1153,8 +1153,9 @@ int decoder_seek(Decoder *d, double seconds) {
 
 struct DecoderSkip {
     // How far decoder_next has given out frames, in seconds: the last video
-    // frame's time, and the end of the last audio frame.
-    double v_out, a_out;
+    // frame's time, and the end of the last audio frame. v_end is the end of
+    // the last video frame.
+    double v_out, a_out, v_end;
     // Where an earlier skip left off dropping: nothing before it is held.
     double from;
     // The packets held, for decoder_next to decode before it reads on; next is
@@ -1171,7 +1172,7 @@ static void skip_drop(struct DecoderSkip *sk) {
 static int skip_init(Decoder *d) {
     d->skip = av_mallocz(sizeof(*d->skip));
     if (!d->skip) return AVERROR(ENOMEM);
-    d->skip->v_out = d->skip->a_out = d->skip->from = -INFINITY;
+    d->skip->v_out = d->skip->a_out = d->skip->v_end = d->skip->from = -INFINITY;
     return 0;
 }
 
@@ -1185,7 +1186,7 @@ static void skip_free(Decoder *d) {
 // skip_seeked forgets what was held and given out before a seek.
 static void skip_seeked(Decoder *d) {
     skip_drop(d->skip);
-    d->skip->v_out = d->skip->a_out = d->skip->from = -INFINITY;
+    d->skip->v_out = d->skip->a_out = d->skip->v_end = d->skip->from = -INFINITY;
 }
 
 // skip_hold moves pkt to the end of the queue. The packet is freed on failure.
@@ -1329,12 +1330,28 @@ int decoder_struct_size(void) {
     return (int)sizeof(Decoder);
 }
 
-// frame_position sets d->position from a decoded frame of stream idx.
+// frame_position sets d->position from a decoded frame of stream idx. A frame
+// with no timestamp is placed at the end of the frame of its stream before it
+// (#121): the last picture of an MPEG-PS has none, and no picture of a raw H.264
+// stream has one, and each was at 0. With no frame before it since the open or
+// a seek, the position stays where that left it.
 static void frame_position(Decoder *d, AVFrame *f, int idx) {
+    AVStream *st = d->fmt_ctx->streams[idx];
+    int video = idx == d->v_stream_idx;
     int64_t pts = f->best_effort_timestamp;
     if (pts == AV_NOPTS_VALUE) pts = f->pts;
-    if (pts == AV_NOPTS_VALUE) pts = 0;
-    d->position = (double)pts * av_q2d(d->fmt_ctx->streams[idx]->time_base);
+    if (pts != AV_NOPTS_VALUE) {
+        d->position = (double)pts * av_q2d(st->time_base);
+    } else {
+        double end = video ? d->skip->v_end : d->skip->a_out;
+        if (isfinite(end)) d->position = end;
+    }
+    if (!video) return;
+    // The frame's own duration, or one frame at the stream's rate.
+    double dur = f->duration > 0 ? (double)f->duration * av_q2d(st->time_base) : 0;
+    AVRational rate = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
+    if (dur <= 0 && rate.num > 0 && rate.den > 0) dur = 1 / av_q2d(rate);
+    d->skip->v_end = d->position + dur;
 }
 
 // receive takes a frame the decoder already holds: 1 if one is ready, 0 if it
