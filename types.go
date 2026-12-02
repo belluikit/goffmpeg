@@ -74,7 +74,8 @@ type IDecoder interface {
 	// even one stamped before 0 (an MP4's AAC priming), with a fresh audio
 	// decoder, so what follows is what the open decoded, sample for sample
 	// (#108, #109). On Android and iOS, whose AAC decoders are the platform's,
-	// those are flushed instead, and that is not measured.
+	// those are opened again too (#140); that was measured on Android, not on
+	// iOS.
 	Seek(seconds float64) error
 	// SkipTo reads on to the given position in seconds without decoding, for
 	// an input Seek does not work in: one that is only read forward, such as
@@ -89,8 +90,9 @@ type IDecoder interface {
 	// past the end is the end. Between two keyframes it holds the packets,
 	// up to 64 MB, and leaves what is past that to be decoded.
 	//
-	// Under CGO_ENABLED=0 it needs a libgoffmpeg that exports decoder_skip;
-	// against an older one it returns ErrSkipUnavailable.
+	// Under CGO_ENABLED=0 it needs a libgoffmpeg that exports decoder_skip
+	// (goffmpeg-libs v0.11.0 or later); against an older one it returns
+	// ErrSkipUnavailable.
 	SkipTo(seconds float64) error
 	// SetAudioChannels rebuilds the resampler to emit n interleaved S16
 	// channels; n <= 0 restores the stream's native layout. Call before
