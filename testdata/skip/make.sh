@@ -19,3 +19,11 @@ ffmpeg -v error -y $video $audio -c:v libx264 -crf 35 -bf 2 -g 50 -keyint_min 50
 ffmpeg -v error -y $video -r 25 -c:v mpeg2video -q:v 12 -bf 2 -g 125 -sc_threshold 1000000000 -pix_fmt yuv420p -bitexact -f mpeg gop5.mpg
 ffmpeg -v error -y -f lavfi -i testsrc2=s=160x120:r=10:d=2 -itsoffset 600 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=6 \
 	-c:v libx264 -crf 35 -pix_fmt yuv420p -c:a aac -b:a 32k -max_interleave_delta 0 -bitexact gap.ts
+
+# For #119: x264's periodic intra refresh, over 12 s, with B-frames, in an
+# MPEG-TS, a Matroska and an MP4. x264 marks a recovery point as a keyframe
+# every 1.2 to 1.4 s, and each one's pictures are right 10 reference pictures
+# on, some after the next keyframe.
+ffmpeg -v error -y $video $audio -c:v libx264 -crf 35 -bf 2 -x264-params intra-refresh=1:keyint=12 -pix_fmt yuv420p -c:a aac -b:a 32k -bitexact ir.ts
+ffmpeg -v error -y -i ir.ts -c copy -bitexact ir.mkv
+ffmpeg -v error -y -i ir.ts -c copy -bitexact ir.mp4

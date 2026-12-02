@@ -63,6 +63,13 @@ type IDecoder interface {
 	// audio starts within the second before it, as after SkipTo (#118; under
 	// CGO_ENABLED=0 with a libgoffmpeg that has it).
 	//
+	// In H.264 a keyframe can be a recovery point, which x264's periodic intra
+	// refresh marks as one: the decoder gives no picture from it until the
+	// one its recovery SEI names, often after the next keyframe. Seek then
+	// goes back to the last keyframe whose pictures start at or before the
+	// position, in every container, so the pictures still come from the
+	// position on (#119). HEVC's are not read yet (#126).
+	//
 	// Seek(0), or a time before 0, goes back to the stream's first packet,
 	// even one stamped before 0 (an MP4's AAC priming), with a fresh audio
 	// decoder, so what follows is what the open decoded, sample for sample
@@ -72,8 +79,9 @@ type IDecoder interface {
 	// SkipTo reads on to the given position in seconds without decoding, for
 	// an input Seek does not work in: one that is only read forward, such as
 	// a URL whose server ignores Range, or a reader that cannot seek. Next
-	// then decodes from the last video keyframe at or before the position, or
-	// from where it was if there is none on the way, and the audio from a
+	// then decodes from the last video keyframe whose pictures start at or
+	// before the position, an H.264 recovery point's included as Seek has it,
+	// or from where it was if there is none on the way, and the audio from a
 	// second before it, so a caller decodes on to the position as after Seek.
 	//
 	// It goes forward only: ErrSkipPassed reports a position Next has already
