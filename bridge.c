@@ -1847,8 +1847,10 @@ int decoder_next(Decoder *d) {
             int sent = avcodec_send_packet(d->v_ctx, d->pkt);
             av_packet_unref(d->pkt);
             // Android's software decoder refusing a replayed packet has
-            // nothing behind it either (#77).
-            if (sent < 0 && sent != AVERROR(EAGAIN) && hw_no_fallback_failed(d)) return GOFFMPEG_NO_VIDEO_FRAME;
+            // nothing behind it either (#77). One FFmpeg finds invalid
+            // before the decoder sees it is not that (see below).
+            if (sent < 0 && sent != AVERROR(EAGAIN) && sent != AVERROR_INVALIDDATA && hw_no_fallback_failed(d))
+                return GOFFMPEG_NO_VIDEO_FRAME;
             // A replayed packet the software decoder rejects as invalid data
             // is dropped, as one read is (#124).
             sent = rejected(d, d->v_ctx, sent);
@@ -1888,8 +1890,18 @@ int decoder_next(Decoder *d) {
         // MediaCodec refusing a packet before its first frame is a fallback:
         // the packet was kept, and goes to the software decoder with the rest.
         // With no software decoder (H.264 on Android, #77) it is the end.
-        if (ret < 0 && ret != AVERROR(EAGAIN) && ctx == d->v_ctx && hw_no_fallback_failed(d)) return GOFFMPEG_NO_VIDEO_FRAME;
-        if (ret < 0 && ctx == d->v_ctx && hw_refused(d)) ret = 0;
+        //
+        // But not a packet FFmpeg finds invalid before MediaCodec sees it
+        // (AVERROR_INVALIDDATA, as h264_mediacodec's "Invalid NAL unit size"):
+        // that says nothing of the decoder, and is dropped as any other
+        // (rejected, #120). A stream MediaCodec cannot decode fails in
+        // MediaCodec, with AVERROR_EXTERNAL or no frame (measured on the moto,
+        // #132: High 4:4:4). Taken for the decoder failing, one such packet
+        // before the first picture ended H.264 on Android.
+        int invalid = ret == AVERROR_INVALIDDATA;
+        if (ret < 0 && ret != AVERROR(EAGAIN) && !invalid && ctx == d->v_ctx && hw_no_fallback_failed(d))
+            return GOFFMPEG_NO_VIDEO_FRAME;
+        if (ret < 0 && !invalid && ctx == d->v_ctx && hw_refused(d)) ret = 0;
         if (ctx) ret = rejected(d, ctx, ret);
         if (ret < 0) return ret;
     }
