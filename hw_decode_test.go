@@ -517,3 +517,71 @@ func TestHardwareDecodeRoyaltyFree(t *testing.T) {
 		t.Logf("%s: software %q, hardware path %q", path, sw.decoder, hw.decoder)
 	}
 }
+
+// decodeVP9 opens path with GOFFMPEG_HWDECODE=mode and decodes it to its end
+// or an error, counting its video frames. decoder is what decodes the video
+// when it stops, which an error leaves to be asked too.
+func decodeVP9(t *testing.T, path, mode string) (frames int, decoder string, err error) {
+	t.Helper()
+	t.Setenv("GOFFMPEG_HWDECODE", mode)
+	dec, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(%s) with GOFFMPEG_HWDECODE=%s: %v", path, mode, err)
+	}
+	defer dec.Close()
+	for {
+		mt, err := dec.Next()
+		if err != nil || mt == MediaTypeNone {
+			return frames, dec.(interface{ videoDecoder() string }).videoDecoder(), err
+		}
+		if mt == MediaTypeVideo {
+			frames++
+		}
+	}
+}
+
+// The packets sent to MediaCodec before it failed go to the software decoder
+// again (hw_replay), and one it rejects as invalid data is dropped, as a
+// packet read is (#120): the stream decodes on from its next keyframe, and 64
+// in a row are still reported (#124). The moto g power 2024's MediaCodec
+// refuses VP9 whose first picture does not decode, and FFmpeg's vp9 rejects
+// that picture and the 9 after it. vp9 decodes in frame threads, so a rejected
+// packet is reported when it is sent or at a later receive, varying from run
+// to run, and only the send went unhandled: on that phone 12 of 20 decodes
+// ended in the error, with the clip's first packet holding 4 pictures (see
+// testdata/broken/make.sh); with one picture to a packet, none of 30 did. The
+// forced decode is repeated to reach it. A MediaCodec that
+// decodes the stream itself (the emulator's) does not fall back, and the
+// forced half then skips.
+func TestHardwareFallbackDropsRejected(t *testing.T) {
+	const start, all = "testdata/broken/vp9_start.webm", "testdata/broken/vp9_all.webm"
+	for _, mode := range []string{"0", "force"} {
+		if mode == "force" && runtime.GOOS != "android" {
+			continue
+		}
+		runs, fell := 1, 0
+		if mode == "force" {
+			runs = 10
+		}
+		for range runs {
+			frames, decoder, err := decodeVP9(t, start, mode)
+			if err != nil || frames != 50 {
+				t.Fatalf("GOFFMPEG_HWDECODE=%s: %s: %d frames from %q, then %v; want 50 and the end", mode, start, frames, decoder, err)
+			}
+			if decoder == "vp9 (after vp9_mediacodec failed)" {
+				fell++
+			}
+		}
+		frames, decoder, err := decodeVP9(t, all, mode)
+		t.Logf("GOFFMPEG_HWDECODE=%s: %s: %d frames from %q, then %v", mode, all, frames, decoder, err)
+		if frames != 0 || !errors.Is(err, avErrorInvalidData) {
+			t.Errorf("GOFFMPEG_HWDECODE=%s: %s: %d frames from %q, then %v; want none and invalid data", mode, all, frames, decoder, err)
+		}
+		if mode == "force" {
+			t.Logf("%d of %d forced decodes fell back from MediaCodec", fell, runs)
+			if fell == 0 {
+				t.Skip("this device's MediaCodec decoded the stream itself, so nothing was sent again")
+			}
+		}
+	}
+}

@@ -1803,6 +1803,9 @@ int decoder_next(Decoder *d) {
             // Android's software decoder refusing a replayed packet has
             // nothing behind it either (#77).
             if (sent < 0 && sent != AVERROR(EAGAIN) && hw_no_fallback_failed(d)) return GOFFMPEG_NO_VIDEO_FRAME;
+            // A replayed packet the software decoder rejects as invalid data
+            // is dropped, as one read is (#124).
+            sent = rejected(d, d->v_ctx, sent);
             if (sent < 0) return sent;
             continue;
         }
