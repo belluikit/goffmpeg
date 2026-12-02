@@ -518,10 +518,10 @@ func TestHardwareDecodeRoyaltyFree(t *testing.T) {
 	}
 }
 
-// decodeVP9 opens path with GOFFMPEG_HWDECODE=mode and decodes it to its end
+// decodeWithMode opens path with GOFFMPEG_HWDECODE=mode and decodes it to its end
 // or an error, counting its video frames. decoder is what decodes the video
 // when it stops, which an error leaves to be asked too.
-func decodeVP9(t *testing.T, path, mode string) (frames int, decoder string, err error) {
+func decodeWithMode(t *testing.T, path, mode string) (frames int, decoder string, err error) {
 	t.Helper()
 	t.Setenv("GOFFMPEG_HWDECODE", mode)
 	dec, err := Open(path)
@@ -564,7 +564,7 @@ func TestHardwareFallbackDropsRejected(t *testing.T) {
 			runs = 10
 		}
 		for range runs {
-			frames, decoder, err := decodeVP9(t, start, mode)
+			frames, decoder, err := decodeWithMode(t, start, mode)
 			if err != nil || frames != 50 {
 				t.Fatalf("GOFFMPEG_HWDECODE=%s: %s: %d frames from %q, then %v; want 50 and the end", mode, start, frames, decoder, err)
 			}
@@ -572,7 +572,7 @@ func TestHardwareFallbackDropsRejected(t *testing.T) {
 				fell++
 			}
 		}
-		frames, decoder, err := decodeVP9(t, all, mode)
+		frames, decoder, err := decodeWithMode(t, all, mode)
 		t.Logf("GOFFMPEG_HWDECODE=%s: %s: %d frames from %q, then %v", mode, all, frames, decoder, err)
 		if frames != 0 || !errors.Is(err, avErrorInvalidData) {
 			t.Errorf("GOFFMPEG_HWDECODE=%s: %s: %d frames from %q, then %v; want none and invalid data", mode, all, frames, decoder, err)
@@ -583,5 +583,20 @@ func TestHardwareFallbackDropsRejected(t *testing.T) {
 				t.Skip("this device's MediaCodec decoded the stream itself, so nothing was sent again")
 			}
 		}
+	}
+}
+
+// After Android's hardware H.264 decoder fails before its first picture, the
+// packets it was sent go to Android's software decoder, c2.android.avc. Its
+// first picture came out after 7 of the 15 had been sent again, and the other
+// 8 were dropped with the hardware decoder's state: on the emulator, whose
+// c2.goldfish.h264.decoder stalls on sample.mp4, 85 of its 100 pictures came
+// out. Every platform gives all 100; on the emulator, the fallback does.
+func TestHardwareFallbackReplaysEveryPacket(t *testing.T) {
+	const path = "testdata/sample.mp4"
+	frames, decoder, err := decodeWithMode(t, path, "1")
+	t.Logf("%s: %d pictures from %q, then %v", path, frames, decoder, err)
+	if err != nil || frames != 100 {
+		t.Errorf("%s: %d pictures from %q, then %v; want 100 and the end", path, frames, decoder, err)
 	}
 }

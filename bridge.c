@@ -726,7 +726,10 @@ static int receive_video(Decoder *d) {
     if (hw && hw->kind == HW_MEDIACODEC && !hw->confirmed) {
         if (ret == 1) {
             hw->confirmed = 1;
-            hw_drop_pending(hw);
+            // Android's software decoder can give its first picture before
+            // the kept packets have all been sent again: the rest still go
+            // to it, and hw_replay drops them after the last.
+            if (!hw->replaying) hw_drop_pending(hw);
         } else if ((ret < 0 && ret != AVERROR_EOF) || (!hw->replaying && hw_silent(hw, ret))) {
             // While the kept packets are replayed to Android's software
             // decoder, npending counts them, not packets it has failed on.
