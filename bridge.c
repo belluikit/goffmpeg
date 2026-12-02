@@ -1118,19 +1118,34 @@ int decoder_open_device(Decoder *d, const char *format, const char *url, const c
 //   - HE-AAC's first frames differed (correlation 0.30 over 10 ms), its SBR
 //     state carried over; and every AAC stream by a little, sample.mp4 by up
 //     to 17.
-// Only FFmpeg's own decoders are reopened; the phones' (platform_audio) are
-// flushed as before, as they are not tested here. On failure the old decoder
-// is kept, and flushed.
+// The phones' own decoders (platform_audio) carry state over a flush too
+// (#140). On the moto (Android 15), after a flush, sample.mp4 came out with
+// 12% of its samples different, by up to 15, and an MPEG-TS by up to 33;
+// opened again, every sample is the same as from the open. That costs 32 to
+// 37 ms more per Seek(0) there (medians of 10, Seek(0) 34 to 46 ms against 2
+// to 9 ms flushed). Android's is opened again as it first was, by
+// open_mediacodec_aac. Apple's aac_at is opened again like FFmpeg's; that was
+// not measured.
+//
+// The fresh decoder is not watched for a first frame as at open
+// (a_unanswered): that check reports a decoder that never worked, and the
+// one it replaces did. On failure the old decoder is kept, and flushed.
 static int reopen_audio(Decoder *d) {
-    if (!d->a_ctx || platform_audio(d->a_ctx)) return -1;
-    const AVCodec *codec = d->a_ctx->codec;
-    AVCodecContext *c = avcodec_alloc_context3(codec);
-    if (!c) return -1;
-    if (avcodec_parameters_to_context(c, d->fmt_ctx->streams[d->a_stream_idx]->codecpar) < 0 ||
-        avcodec_open2(c, codec, NULL) < 0) {
-        avcodec_free_context(&c);
-        return -1;
+    if (!d->a_ctx) return -1;
+    AVStream *st = d->fmt_ctx->streams[d->a_stream_idx];
+    AVCodecContext *c = NULL;
+#ifdef __ANDROID__
+    if (platform_audio(d->a_ctx)) {
+        c = open_mediacodec_aac(st);
+    } else
+#endif
+    {
+        const AVCodec *codec = d->a_ctx->codec;
+        c = avcodec_alloc_context3(codec);
+        if (c && (avcodec_parameters_to_context(c, st->codecpar) < 0 || avcodec_open2(c, codec, NULL) < 0))
+            avcodec_free_context(&c);
     }
+    if (!c) return -1;
     avcodec_free_context(&d->a_ctx);
     d->a_ctx = c;
     return 0;

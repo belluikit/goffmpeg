@@ -204,9 +204,6 @@ func TestSeekToTheStartOfATS(t *testing.T) {
 	if len(again) != len(opened) || len(opened) == 0 {
 		t.Fatalf("%d samples after Seek(0), %d from the open", len(again), len(opened))
 	}
-	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-		return // flushed, not opened again (reopen_audio)
-	}
 	for i := range opened {
 		if again[i] != opened[i] {
 			t.Fatalf("sample %d is %d after Seek(0), %d from the open", i, again[i], opened[i])
