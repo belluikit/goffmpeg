@@ -134,6 +134,11 @@ func TestSkipTo(t *testing.T) {
 				ref = append(ref, f)
 			}
 			refVideo, refAudio := framesOf(ref, MediaTypeVideo), framesOf(ref, MediaTypeAudio)
+			// Every clip here has audio. A decode that gave none, as a TS
+			// did on Android (#131), says so rather than index past it.
+			if len(refAudio) == 0 {
+				t.Fatalf("the decode from the start gave %d frames and no audio", len(ref))
+			}
 			base := ref[0].at
 			if len(refVideo) > 0 {
 				base = refVideo[0].at
