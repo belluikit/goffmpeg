@@ -139,6 +139,11 @@ func TestSkipTo(t *testing.T) {
 			if len(refAudio) == 0 {
 				t.Fatalf("the decode from the start gave %d frames and no audio", len(ref))
 			}
+			// Nor pictures, where it has video: a decoder that failed to
+			// start, as one did on the emulator (#132).
+			if c.gop > 0 && len(refVideo) == 0 {
+				t.Fatalf("the decode from the start gave %d frames and no picture", len(ref))
+			}
 			base := ref[0].at
 			if len(refVideo) > 0 {
 				base = refVideo[0].at

@@ -167,6 +167,9 @@ func requireHardware(t *testing.T, got decoded) {
 	if os.Getenv("CI") != "" && runtime.GOOS == "darwin" {
 		t.Skip(msg + " (CI runner without VideoToolbox?)")
 	}
+	if androidEmulator() && androidH264(got.decoder) && androidH264(got.last) {
+		t.Skip(msg + " (the emulator's hardware H.264 decoder stalls, #132)")
+	}
 	t.Error(msg)
 }
 
@@ -494,6 +497,9 @@ func TestHardwareDecodeSizeThreshold(t *testing.T) {
 				want = "h264"
 			}
 			t.Logf("%s, GOFFMPEG_HWDECODE=%q: %d frames from %q", c.path, mode, len(got.frames), got.decoder)
+			if want == hwName() && androidEmulator() && androidH264(got.decoder) && androidH264(got.last) {
+				continue // the emulator's hardware decoder stalls (#132): Android's software one decodes
+			}
 			if got.decoder != want || got.last != want {
 				t.Errorf("%s, GOFFMPEG_HWDECODE=%q: decoded with %q to %q, want %q", c.path, mode, got.decoder, got.last, want)
 			}

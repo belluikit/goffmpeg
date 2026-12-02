@@ -136,3 +136,15 @@ func TestSkipToARecoveryPoint(t *testing.T) {
 		})
 	}
 }
+
+// FFmpeg's h264 gives out no picture of a recovery point's before its recovery
+// picture, and MediaCodec does: after a seek, a phone showed partly drawn
+// pictures for 1.4 to 1.8 s, from the keyframe the seek went back to (#132).
+// The bridge drops those. GOFFMPEG_TEST_SHOW_ALL=1 makes FFmpeg's h264 give
+// them out too (AV_CODEC_FLAG2_SHOW_ALL), so that is checked here on the
+// desktop as well.
+func TestRecoveryPointShowingEveryPicture(t *testing.T) {
+	t.Setenv("GOFFMPEG_TEST_SHOW_ALL", "1")
+	t.Run("Seek", TestSeekToARecoveryPoint)
+	t.Run("SkipTo", TestSkipToARecoveryPoint)
+}

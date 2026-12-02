@@ -108,6 +108,9 @@ func TestHardwareDecodeStall(t *testing.T) {
 		want := fmt.Sprintf("frames=%d sha256=%s", ref.frames, ref.planes)
 		switch {
 		case hwFrames == want && hwDecoder == `"h264_mediacodec"`:
+		// The emulator's hardware decoder stalls whatever the pool (#132):
+		// the bridge falls back to Android's software one, which decodes.
+		case hwFrames == want && androidEmulator() && hwDecoder == `"h264_mediacodec (c2.android.avc.decoder)"`:
 		case strings.HasPrefix(hwFrames, "frames=0 error=") && strings.Contains(hwFrames, "h264_mediacodec") && took < 30*time.Second:
 		default:
 			t.Errorf("no binder pool: %s, decoder %s, in %v; want %s from h264_mediacodec, or no frame and its error within 30 s", hwFrames, hwDecoder, took, want)
