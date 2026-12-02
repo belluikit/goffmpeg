@@ -77,11 +77,18 @@ func nextFrame(t *testing.T, dec IDecoder) (f skipFrame, ok bool) {
 // forwardDecoder opens data through a reader that cannot seek.
 func forwardDecoder(t *testing.T, data []byte) IDecoder {
 	t.Helper()
+	dec := openForward(t, data)
+	t.Cleanup(dec.Close)
+	return dec
+}
+
+// openForward is forwardDecoder for a caller that closes it.
+func openForward(t *testing.T, data []byte) IDecoder {
+	t.Helper()
 	dec, err := OpenReader(struct{ io.Reader }{bytes.NewReader(data)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(dec.Close)
 	return dec
 }
 
@@ -151,11 +158,24 @@ func TestSkipTo(t *testing.T) {
 			last := ref[len(ref)-1].at
 
 			landed, passed := 0, 0
+			// Each target's decoder is closed when the next opens, not when
+			// the test ends: the 136 that a 4 s clip opens were more than the
+			// emulator could hold open at once (#139).
+			var open IDecoder
+			defer func() {
+				if open != nil {
+					open.Close()
+				}
+			}()
 			for _, before := range []int{0, 1, 12, 60, len(ref) * 2 / 3} {
 				for at := 0.0; base+at < last+0.5; at += 0.17 {
 					target := base + at
 					name := fmt.Sprintf("after %d frames, to %.2f", before, target)
-					dec := forwardDecoder(t, data)
+					if open != nil {
+						open.Close()
+					}
+					dec := openForward(t, data)
+					open = dec
 					var out []skipFrame
 					for range before {
 						f, ok := nextFrame(t, dec)
