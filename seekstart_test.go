@@ -63,6 +63,9 @@ func decodeStart(t *testing.T, dec IDecoder) (out []int16, frames int) {
 //     not a fresh one. So, by less, was every AAC clip: sample.mp4 by up to 8
 //     at its start and 17 at its end.
 //
+// And #140: the phones' own AAC decoders were flushed, not opened again, and
+// on the moto sample.mp4 came out with 12% of its samples off, by up to 15.
+//
 // The check is exact, over the whole of each clip, and the video frames are
 // counted too: seeking by the audio must not cost a video its first frames.
 // It runs on both backends: under purego it checks the published
