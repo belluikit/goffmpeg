@@ -339,6 +339,12 @@ static AVCodecContext *open_software_video(AVStream *st) {
     if (!ctx) return NULL;
     avcodec_parameters_to_context(ctx, st->codecpar);
     ctx->thread_count = 0;
+    // GOFFMPEG_TEST_SHOW_ALL=1 makes FFmpeg's h264 give out the pictures
+    // before a recovery point, as MediaCodec does, for
+    // TestRecoveryPointShowingEveryPicture to check that the bridge drops them
+    // (#132) where there is no phone.
+    const char *all = getenv("GOFFMPEG_TEST_SHOW_ALL");
+    if (all && strcmp(all, "1") == 0) ctx->flags2 |= AV_CODEC_FLAG2_SHOW_ALL;
     if (avcodec_open2(ctx, codec, NULL) < 0) avcodec_free_context(&ctx);
     return ctx;
 }
@@ -1196,6 +1202,11 @@ struct DecoderSkip {
     int v_rejected, a_rejected;
     // Where an earlier skip left off dropping: nothing before it is held.
     double from;
+    // After a seek or a skip to an H.264 recovery point (#119), the time of the
+    // picture from which its pictures are right. A decoder that gives out the
+    // ones before it, as MediaCodec does, has those dropped (#132); FFmpeg's
+    // h264 holds them back itself.
+    double v_hide;
     // The packets held, for decoder_next to decode before it reads on; next is
     // the first not taken yet.
     AVPacket **pkts;
@@ -1210,7 +1221,7 @@ static void skip_drop(struct DecoderSkip *sk) {
 static int skip_init(Decoder *d) {
     d->skip = av_mallocz(sizeof(*d->skip));
     if (!d->skip) return AVERROR(ENOMEM);
-    d->skip->v_out = d->skip->a_out = d->skip->v_end = d->skip->from = -INFINITY;
+    d->skip->v_out = d->skip->a_out = d->skip->v_end = d->skip->from = d->skip->v_hide = -INFINITY;
     return 0;
 }
 
@@ -1225,7 +1236,7 @@ static void skip_free(Decoder *d) {
 static void skip_seeked(Decoder *d) {
     skip_drop(d->skip);
     d->skip->v_rejected = d->skip->a_rejected = 0;
-    d->skip->v_out = d->skip->a_out = d->skip->v_end = d->skip->from = -INFINITY;
+    d->skip->v_out = d->skip->a_out = d->skip->v_end = d->skip->from = d->skip->v_hide = -INFINITY;
 }
 
 // skip_hold moves pkt to the end of the queue. The packet is freed on failure.
@@ -1390,6 +1401,7 @@ struct SkipScan {
     int v_dropped, a_dropped; // whether any were dropped
     int key;                  // the video held starts at a keyframe at or before the position
     int reached;              // the video goes on to the position
+    double recovered;         // where it starts at a recovery point, its recovery picture's time
 };
 
 // A keyframe skip_scan has passed whose pictures are right only from a later
@@ -1465,7 +1477,9 @@ static int skip_scan(Decoder *d, double seconds, int from, struct DecoderSkip *h
             if (rec[i].left > 0) {
                 i++;
             } else if (timed && shown <= seconds) {
-                // Those before it are of no use either.
+                // This picture is its recovery point's. Those before it are
+                // of no use either.
+                r->recovered = shown;
                 int dropped = skip_drop_video(d, held, rec[i].at, &bytes);
                 if (dropped || (from == SCAN_FROM_MIDDLE && !r->key)) {
                     r->v_dropped = 1;
@@ -1489,6 +1503,7 @@ static int skip_scan(Decoder *d, double seconds, int from, struct DecoderSkip *h
                 r->from = FFMAX(r->from, shown);
             }
             r->key = 1;
+            r->recovered = -INFINITY;
             recs = 0;
         }
         if (from == SCAN_FROM_MIDDLE && !r->key && !recs) video = 0;
@@ -1520,7 +1535,7 @@ int decoder_skip(Decoder *d, double seconds) {
         return GOFFMPEG_PASSED;
 
     struct DecoderSkip held = {0};
-    struct SkipScan r = {.from = sk->from};
+    struct SkipScan r = {.from = sk->from, .recovered = -INFINITY};
     int ret = skip_scan(d, seconds, SCAN_ON, &held, &r);
     if (ret < 0) return ret;
     // What is left of an earlier skip's packets comes after those held now.
@@ -1539,6 +1554,7 @@ int decoder_skip(Decoder *d, double seconds) {
     if (r.v_dropped) {
         avcodec_flush_buffers(d->v_ctx);
         hw_seeked(d);
+        sk->v_hide = r.recovered;
     }
     if (r.a_dropped) {
         avcodec_flush_buffers(d->a_ctx);
@@ -1589,10 +1605,11 @@ static int seek_keyframe(Decoder *d, double seconds) {
         if (seconds <= FFMAX(start, 0)) return 1;
 
         struct DecoderSkip held = {0};
-        struct SkipScan r = {.from = -INFINITY};
+        struct SkipScan r = {.from = -INFINITY, .recovered = -INFINITY};
         if ((ret = skip_scan(d, seconds, first ? SCAN_FROM_START : SCAN_FROM_MIDDLE, &held, &r)) < 0) return ret;
         if (first || r.key) {
             skip_take(d->skip, &held, r.from);
+            d->skip->v_hide = r.recovered;
             return 1;
         }
         reached = r.reached;
@@ -1661,7 +1678,10 @@ static int seek_recovered(Decoder *d, double seconds) {
                 continue;
             }
             if (pic.ref && --left <= 0) {
-                if (pts != AV_NOPTS_VALUE && pts * av_q2d(tb) <= seconds) return 0;
+                if (pts != AV_NOPTS_VALUE && pts * av_q2d(tb) <= seconds) {
+                    sk->v_hide = pts * av_q2d(tb);
+                    return 0;
+                }
                 break;
             }
             // Its recovery point is after the position, as this picture is.
@@ -1750,6 +1770,15 @@ int decoder_next(Decoder *d) {
         int v_done = 1, a_done = 1;
         if (d->v_frame) {
             int ret = receive_video(d);
+            if (ret == 1 && isfinite(d->skip->v_hide)) {
+                int64_t pts = d->v_frame->best_effort_timestamp;
+                if (pts == AV_NOPTS_VALUE) pts = d->v_frame->pts;
+                if (pts != AV_NOPTS_VALUE && pts * av_q2d(d->fmt_ctx->streams[d->v_stream_idx]->time_base) < d->skip->v_hide - 1e-6) {
+                    av_frame_unref(d->v_frame);
+                    continue;
+                }
+                d->skip->v_hide = -INFINITY;
+            }
             if (ret == 1) {
                 // Adopt the real geometry once a frame arrives; probing may
                 // not have resolved it, and callers size their buffers from
